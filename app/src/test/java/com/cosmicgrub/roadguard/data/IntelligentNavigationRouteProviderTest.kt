@@ -85,6 +85,13 @@ class IntelligentNavigationRouteProviderTest {
         assertEquals(FirewallStatus.VERIFIED, status(62_000))
     }
 
+    @Test fun aRouteTheSourceDoesNotCoverIsUnconfirmed() = runBlocking {
+        val feed = Feed(RoadEventSnapshot(emptyList(), complete = true, uncoveredRoutes = setOf(1)))
+        val statuses = IntelligentNavigationRouteProvider(routing(2), listOf(feed)) { 1000 }
+            .routes(line[0], line[1], policy).map { route -> route.firewall.single { it.label == "Closures" }.status }
+        assertEquals(listOf(FirewallStatus.VERIFIED, FirewallStatus.WARNING), statuses)
+    }
+
     @Test fun oneSnapshotServesEveryAlternative() = runBlocking {
         val feed = Feed(RoadEventSnapshot(emptyList(), true))
         val routes = IntelligentNavigationRouteProvider(routing(4), listOf(feed)) { 1000 }.routes(line[0], line[1], policy)

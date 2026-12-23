@@ -37,6 +37,11 @@ class NwsRoadEventProviderTest {
         assertTrue(http.agents.all { it == "RoadGuard/test" })
     }
 
+    @Test fun anAnswerWithoutAFeatureListIsNotAnAllClear() = runBlocking {
+        val http = http { """{"title":"Service unavailable"}""" }
+        assertFalse(NwsRoadEventProvider(http, clock = { 1000 }).snapshot(listOf(route)).complete)
+    }
+
     @Test fun partialFailureIsReportedAsIncomplete() = runBlocking {
         val http = http { if ("point=32.0%2C" in it) throw IOException("down") else zoneAlert }
         val snapshot = NwsRoadEventProvider(http, clock = { 1000 }).snapshot(listOf(route))

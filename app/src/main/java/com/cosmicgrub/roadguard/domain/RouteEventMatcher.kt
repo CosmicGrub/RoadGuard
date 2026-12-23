@@ -1,6 +1,8 @@
 package com.cosmicgrub.roadguard.domain
 
 import com.cosmicgrub.roadguard.data.GeoPoint
+import com.cosmicgrub.roadguard.data.longitudeDelta
+import com.cosmicgrub.roadguard.data.ringContains
 import kotlin.math.*
 
 data class RouteEventImpact(
@@ -101,16 +103,11 @@ object RouteEventMatcher {
         fun x(p: GeoPoint) = longitudeDelta(origin, p.longitude)
         val edges = (ring + ring.first()).zipWithNext()
 
-        fun inside(p: GeoPoint): Boolean = edges.count { (a, b) ->
-            (a.latitude > p.latitude) != (b.latitude > p.latitude) &&
-                x(p) < (x(b) - x(a)) * (p.latitude - a.latitude) / (b.latitude - a.latitude) + x(a)
-        } % 2 == 1
-
         fun side(a: GeoPoint, b: GeoPoint, p: GeoPoint) =
             sign((x(b) - x(a)) * (p.latitude - a.latitude) - (b.latitude - a.latitude) * (x(p) - x(a)))
 
         return route.any { (a, b) ->
-            inside(a) || inside(b) || edges.any { (c, d) ->
+            ringContains(ring, a) || ringContains(ring, b) || edges.any { (c, d) ->
                 side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0
             }
         }
@@ -140,8 +137,6 @@ object RouteEventMatcher {
         }
         return samples.ifEmpty { listOf(line.first()) }
     }
-
-    private fun longitudeDelta(from: Double, to: Double): Double = (to - from + 180.0).mod(360.0) - 180.0
 
     private fun distanceMeters(point: GeoPoint, route: List<Segment>): Double =
         route.minOf { (a, b) -> segmentDistanceMeters(point, a, b) }

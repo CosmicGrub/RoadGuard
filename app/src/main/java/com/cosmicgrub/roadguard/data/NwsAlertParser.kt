@@ -17,7 +17,8 @@ object NwsAlertParser {
         queriedPoint: GeoPoint? = null,
         zoneReachMeters: Double = 0.0
     ): List<RoadEvent> {
-        val features = JSONObject(json).optJSONArray("features") ?: return emptyList()
+        // Throws when there is no feature list: that is a broken answer, not an empty road.
+        val features = JSONObject(json).getJSONArray("features")
         return buildList {
             for (i in 0 until features.length()) {
                 val feature = features.optJSONObject(i) ?: continue

@@ -5,7 +5,12 @@ import com.cosmicgrub.roadguard.domain.RoadEvent
 enum class RoadEventLayer { CLOSURES, WEATHER }
 
 /** [complete] is false when any part of the lookup failed, so an empty [events] does not mean "all clear". */
-data class RoadEventSnapshot(val events: List<RoadEvent>, val complete: Boolean)
+data class RoadEventSnapshot(
+    val events: List<RoadEvent>,
+    val complete: Boolean,
+    /** Indexes of the requested routes that leave the area this source reports on, so it cannot vouch for them. */
+    val uncoveredRoutes: Set<Int> = emptySet()
+)
 
 interface BoundedRoadEventProvider {
     /** What a complete snapshot from this provider lets RoadGuard vouch for. */

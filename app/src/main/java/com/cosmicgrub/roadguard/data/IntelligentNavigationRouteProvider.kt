@@ -26,23 +26,26 @@ class IntelligentNavigationRouteProvider(
                 async { provider to (feedOrNull(PROVIDER_DEADLINE_MS) { provider.snapshot(geometries) } ?: UNAVAILABLE) }
             }.awaitAll()
         }
-        fun checked(layer: RoadEventLayer) =
-            snapshots.filter { (provider, _) -> layer in provider.layers }
-                .let { covering -> covering.isNotEmpty() && covering.all { (_, snapshot) -> snapshot.complete } }
-
-        val closuresChecked = checked(RoadEventLayer.CLOSURES)
-        val weatherChecked = checked(RoadEventLayer.WEATHER)
+        fun checked(layer: RoadEventLayer, route: Int): Boolean {
+            val sources = snapshots.filter { (provider, _) -> layer in provider.layers }.map { (_, snapshot) -> snapshot }
+            return sources.isNotEmpty() && sources.all { it.complete } && sources.any { route !in it.uncoveredRoutes }
+        }
         val events = snapshots.flatMap { (_, snapshot) -> snapshot.events }
             .groupBy { it.source + ":" + it.id }
             .map { (_, observations) -> observations.maxBy { it.lastVerifiedEpochMs } }
         val now = clock()
         return withContext(Dispatchers.Default) {
+            var route = -1
             options.map { option ->
                 if (option.geometry.isEmpty()) return@map option
+                route++
                 val tripSeconds = option.candidate.durationSeconds + option.candidate.trafficDelaySeconds
                 val summary = RouteIntelligence.summarize(option.geometry, events, now, now + (tripSeconds * 1000).toLong())
                 val candidate = RouteIntelligence.apply(
-                    option.candidate.copy(closuresChecked = closuresChecked, weatherChecked = weatherChecked),
+                    option.candidate.copy(
+                        closuresChecked = checked(RoadEventLayer.CLOSURES, route),
+                        weatherChecked = checked(RoadEventLayer.WEATHER, route)
+                    ),
                     summary
                 )
                 option.copy(candidate = candidate, firewall = RouteFirewall.inspect(candidate, policy))
