@@ -1,18 +1,33 @@
 package com.cosmicgrub.roadguard
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.cosmicgrub.roadguard.data.NwsRoadEventProvider
 import com.cosmicgrub.roadguard.data.RoadGuardProviderFactory
+import com.cosmicgrub.roadguard.domain.RoutePolicy
 import com.cosmicgrub.roadguard.location.LocationAccess
 import com.cosmicgrub.roadguard.location.LocationPermissionGate
 import com.cosmicgrub.roadguard.location.locationAccess
@@ -32,25 +47,49 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RoadGuardHome() {
-    var zeroTolls by remember { mutableStateOf(true) }
-    var weather by remember { mutableStateOf(true) }
-    var construction by remember { mutableStateOf(true) }
-    var navigationMode by remember { mutableStateOf(false) }
+    var zeroTolls by rememberSaveable { mutableStateOf(true) }
+    var weather by rememberSaveable { mutableStateOf(true) }
+    var construction by rememberSaveable { mutableStateOf(true) }
+    var navigationMode by rememberSaveable { mutableStateOf(false) }
+    BackHandler(navigationMode) { navigationMode = false }
+    val policy = RoutePolicy(
+        tollsAllowed = !zeroTolls,
+        avoidSevereWeather = weather,
+        avoidConstruction = construction
+    )
     val context = LocalContext.current
+    val activity = LocalActivity.current
     var locationAccess by remember { mutableStateOf(context.locationAccess()) }
+    // Android stops showing the dialog after repeated denials; only the app settings can help then.
+    var locationDenied by rememberSaveable { mutableStateOf(false) }
+    LifecycleResumeEffect(context) {
+        locationAccess = context.locationAccess()
+        onPauseOrDispose { }
+    }
     val provider = remember { RoadGuardProviderFactory.here(BuildConfig.HERE_API_KEY) }
-    val navViewModel: NavigationViewModel? = remember(provider) {
-        provider?.let { NavigationViewModel(NavigationRuntime(it, BuildConfig.TOLL_VERIFICATION_ENDPOINT).controller) }
+    val navViewModel: NavigationViewModel? = provider?.let {
+        viewModel {
+            NavigationViewModel(NavigationRuntime(
+                it, BuildConfig.TOLL_VERIFICATION_ENDPOINT, policy, intelligence = listOf(NwsRoadEventProvider())
+            ).controller)
+        }
+    }
+    LaunchedEffect(navViewModel, navigationMode, policy) {
+        if (navigationMode) navViewModel?.policyChanged(policy)
     }
     val navState = navViewModel?.state?.collectAsState()?.value
-    val driverLocation = rememberDriverLocation(locationAccess != LocationAccess.NONE)
+    val driverLocation = rememberDriverLocation(navigationMode && locationAccess != LocationAccess.NONE)
     LaunchedEffect(driverLocation, navViewModel) {
         driverLocation?.point?.let { navViewModel?.setOrigin(it) }
     }
 
     val locationRequest = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants -> locationAccess = LocationPermissionGate.access(grants) }
+    ) { grants ->
+        locationAccess = LocationPermissionGate.access(grants)
+        locationDenied = locationAccess == LocationAccess.NONE &&
+            activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) == false
+    }
 
     Scaffold(topBar = { TopAppBar(title = { Text("RoadGuard") }) }) { padding ->
         Box(Modifier.padding(padding)) {
@@ -73,16 +112,28 @@ private fun RoadGuardHome() {
                                 modifier = Modifier.fillMaxSize()
                             )
                             if (locationAccess == LocationAccess.NONE) {
-                                Button(
-                                    onClick = { locationRequest.launch(LocationPermissionGate.foregroundPermissions) },
-                                    modifier = Modifier.padding(20.dp)
-                                ) { Text("Enable current location") }
+                                Column(Modifier.padding(20.dp)) {
+                                    Button(onClick = { locationRequest.launch(LocationPermissionGate.foregroundPermissions) }) {
+                                        Text("Enable current location")
+                                    }
+                                    if (locationDenied) {
+                                        Button(onClick = {
+                                            context.startActivity(Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.fromParts("package", context.packageName, null)
+                                            ))
+                                        }) { Text("Allow location in app settings") }
+                                    }
+                                }
                             }
                         }
                     }
                 )
             } else {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
                     Text("Route Firewall", style = MaterialTheme.typography.headlineMedium)
                     Text("Hard constraints are enforced before a route can be recommended.")
                     FirewallSwitch("Tolls blocked", zeroTolls) { zeroTolls = it }
@@ -100,8 +151,13 @@ private fun RoadGuardHome() {
 
 @Composable
 private fun FirewallSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    Row(
+        Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = onChange)
+            .minimumInteractiveComponentSize(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Text(label)
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
