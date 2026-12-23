@@ -2,45 +2,60 @@ package com.cosmicgrub.roadguard.data
 
 import com.cosmicgrub.roadguard.domain.*
 import com.cosmicgrub.roadguard.navigation.RouteOption
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
 class IntelligentNavigationRouteProviderTest {
+    private val from = GeoPoint(31.0, -97.0)
+    private val to = GeoPoint(31.01, -97.0)
     private val policy = RoutePolicy(tollsAllowed = true)
-
-    @Test fun closureEnrichesRouteAndRebuildsFirewall() = runBlocking {
-        val base = object : NavigationRouteProvider {
-            override suspend fun routes(origin: GeoPoint, destination: GeoPoint, policy: RoutePolicy) = listOf(
-                RouteOption(
-                    RouteCandidate("r", 1000.0, 60.0, 0, false, 0, 0, 0.0),
-                    listOf(GeoPoint(31.0,-97.0), GeoPoint(31.01,-97.0)),
-                    emptyList(), true
-                )
-            )
-        }
-        val events = object : BoundedRoadEventProvider {
-            override suspend fun events(bounds: GeoBounds) = listOf(
-                RoadEvent("c", RoadEventType.ROAD_CLOSURE,31.005,-97.0,5,1.0,"DOT",0,1000,null)
-            )
-        }
-        val route = IntelligentNavigationRouteProvider(base,listOf(events)){1000}
-            .routes(GeoPoint(31.0,-97.0),GeoPoint(31.01,-97.0),policy).single()
-        assertTrue(route.candidate.hasClosure)
-        assertTrue(route.firewall.any { it.label == "Closures" && it.status == FirewallStatus.BLOCKED })
+    private val base = object : NavigationRouteProvider {
+        override suspend fun routes(origin: GeoPoint, destination: GeoPoint, policy: RoutePolicy) = listOf(
+            RouteOption(RouteCandidate("r", 1000.0, 60.0, 0, false, 0, 0, 0.0), listOf(origin, destination), emptyList(), true)
+        )
     }
 
-    @Test fun providerFailureDoesNotEraseRoute() = runBlocking {
-        val candidate = RouteCandidate("r",1000.0,60.0,0,false,0,0,0.0)
-        val base = object : NavigationRouteProvider {
-            override suspend fun routes(origin: GeoPoint,destination: GeoPoint,policy: RoutePolicy) =
-                listOf(RouteOption(candidate,listOf(origin,destination),emptyList(),true))
-        }
-        val failed = object : BoundedRoadEventProvider {
-            override suspend fun events(bounds: GeoBounds): List<RoadEvent> = error("feed unavailable")
-        }
-        val route = IntelligentNavigationRouteProvider(base,listOf(failed)){1000}
-            .routes(GeoPoint(31.0,-97.0),GeoPoint(31.01,-97.0),policy).single()
-        assertEquals(candidate, route.candidate)
+    private fun source(answer: suspend () -> RoadEventReport) = object : RouteEventSource {
+        override suspend fun report(routes: List<List<GeoPoint>>) = answer()
+    }
+
+    private suspend fun route(vararg sources: RouteEventSource) =
+        IntelligentNavigationRouteProvider(base, sources.toList()) { 1000 }.routes(from, to, policy).single()
+
+    private fun RouteOption.status(label: String) = firewall.single { it.label == label }.status
+
+    private fun closure(type: RoadEventType = RoadEventType.ROAD_CLOSURE, verified: Long = 0) =
+        RoadEvent("c", type, 31.005, -97.0, 5, 1.0, "DOT", 0, verified, null)
+
+    @Test fun closureEnrichesRouteAndRebuildsFirewall() = runTest {
+        val route = route(source { RoadEventReport(listOf(closure())) })
+        assertTrue(route.candidate.hasClosure)
+        assertEquals(FirewallStatus.BLOCKED, route.status("Closures"))
+    }
+
+    @Test fun answeredSourceVerifiesOnlyWhatItCovers() = runTest {
+        val route = route(source { RoadEventReport(emptyList(), setOf(RoadCondition.WEATHER)) })
+        assertEquals(FirewallStatus.VERIFIED, route.status("Weather"))
+        assertEquals(FirewallStatus.NOT_CHECKED, route.status("Closures"))
+    }
+
+    @Test fun failedSourceKeepsRouteButVerifiesNothing() = runTest {
+        val route = route(source { error("feed unavailable") })
+        assertFalse(route.candidate.hasClosure)
+        assertTrue(route.firewall.none { it.status == FirewallStatus.VERIFIED })
+    }
+
+    @Test fun hangingSourceDoesNotHoldBackTheOthers() = runTest {
+        val route = route(source { awaitCancellation() }, source { RoadEventReport(listOf(closure())) })
+        assertTrue(route.candidate.hasClosure)
+        assertEquals(FirewallStatus.NOT_CHECKED, route.status("Weather"))
+    }
+
+    @Test fun newestCopyOfADuplicateWins() = runTest {
+        val old = closure(verified = 1)
+        val reopened = closure(RoadEventType.CONSTRUCTION, verified = 2)
+        assertFalse(route(source { RoadEventReport(listOf(old, reopened)) }).candidate.hasClosure)
     }
 }

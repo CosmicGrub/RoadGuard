@@ -26,6 +26,7 @@ class ExternalNavigationAdapter(private val service: ExternalNavigationService) 
                 distanceMeters = route.distanceMeters,
                 durationSeconds = route.durationSeconds,
                 tollSegments = if (route.providerReportsToll) 1 else 0,
+                // Unknown rather than clear: `checked` stays empty until an event source has looked.
                 hasClosure = false,
                 constructionDelaySeconds = 0,
                 trafficDelaySeconds = 0,
