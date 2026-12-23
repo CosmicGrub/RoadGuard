@@ -18,7 +18,8 @@ class LocationQualityTest {
         val gps = fix(100_000, 5f)
         assertFalse(LocationQuality.prefer(gps, fix(101_000, 40f)))
         assertTrue(LocationQuality.prefer(gps, fix(101_000, 6f)))
-        assertTrue(LocationQuality.prefer(gps, fix(111_000, 40f)))
+        assertTrue(LocationQuality.prefer(gps, fix(131_000, 40f)))
+        assertFalse("wall clocks disagree", LocationQuality.prefer(gps.copy(timestampEpochMs = 0), fix(101_000, 40f)))
         assertFalse(LocationQuality.prefer(gps, fix(99_000, 1f)))
         assertTrue(LocationQuality.prefer(null, fix(1, 900f)))
     }

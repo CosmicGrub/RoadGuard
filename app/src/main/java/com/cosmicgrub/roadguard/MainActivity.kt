@@ -70,18 +70,22 @@ private fun RoadGuardHome() {
     val navState = navViewModel?.state?.collectAsState()?.value
     val driverLocation = rememberDriverLocation(navigationMode && locationAccess != LocationAccess.NONE)
     LaunchedEffect(driverLocation, navViewModel) {
-        driverLocation?.point?.let { navViewModel?.setOrigin(it) }
+        navViewModel?.setOrigin(driverLocation?.point)
     }
 
+    var refusedBefore by rememberSaveable { mutableStateOf(false) }
     var permissionBlocked by rememberSaveable { mutableStateOf(false) }
     val locationRequest = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         locationAccess = LocationPermissionGate.access(grants)
         // Android stops showing its prompt after repeated refusals; only the settings page works then.
-        permissionBlocked = locationAccess == LocationAccess.NONE && (context as? Activity)?.let {
+        // Dismissing the first prompt looks the same, so ask once more before saying so.
+        val refused = locationAccess == LocationAccess.NONE
+        permissionBlocked = refused && refusedBefore && (context as? Activity)?.let {
             !ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.ACCESS_COARSE_LOCATION)
         } == true
+        refusedBefore = refused
     }
     // Permission may have been changed in settings while the app was in the background.
     LifecycleResumeEffect(context) {

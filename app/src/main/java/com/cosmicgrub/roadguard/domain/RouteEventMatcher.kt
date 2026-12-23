@@ -35,10 +35,37 @@ object RouteEventMatcher {
     fun isOnRoute(shape: EventShape, geometry: List<GeoPoint>): Boolean {
         if (geometry.size < 2 || shape.points.isEmpty()) return false
         return when (shape) {
-            is EventShape.Places -> shape.points.all { distanceToLineMeters(it, geometry) <= SAME_ROAD_METERS }
+            is EventShape.Places -> placesFollowRoute(shape.points, geometry)
             is EventShape.Path -> pathFollowsRoute(shape.points, geometry)
             is EventShape.Area -> distanceMeters(shape, geometry) == 0.0
         }
+    }
+
+    /** Near enough to a listed place to be the same road, whether or not the rest of the closure fits. */
+    fun touchesRoute(shape: EventShape, geometry: List<GeoPoint>): Boolean =
+        geometry.size >= 2 && shape.points.isNotEmpty() && distanceMeters(shape, geometry) <= SAME_ROAD_METERS
+
+    /** Several places are the ends of a stretch, first to last, so the route must reach them in that order. */
+    private fun placesFollowRoute(places: List<GeoPoint>, route: List<GeoPoint>): Boolean {
+        if (places.any { distanceToLineMeters(it, route) > SAME_ROAD_METERS }) return false
+        val positions = places.map { positionAlongMeters(it, route) }
+        return positions.zipWithNext().all { (a, b) -> a <= b }
+    }
+
+    private fun positionAlongMeters(p: GeoPoint, route: List<GeoPoint>): Double {
+        var travelled = 0.0
+        var nearest = Double.POSITIVE_INFINITY
+        var position = 0.0
+        for ((a, b) in route.zipWithNext()) {
+            val length = haversineMeters(a, b)
+            val distance = segmentDistanceMeters(p, a, b)
+            if (distance < nearest) {
+                nearest = distance
+                position = travelled + haversineMeters(a, p).coerceAtMost(length)
+            }
+            travelled += length
+        }
+        return position
     }
 
     private fun nearby(routeBounds: GeoBounds, shape: EventShape): Boolean {

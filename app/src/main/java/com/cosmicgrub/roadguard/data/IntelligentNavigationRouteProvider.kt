@@ -16,7 +16,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class IntelligentNavigationRouteProvider(
     private val routing: NavigationRouteProvider,
     private val sources: List<RouteEventSource>,
-    private val timeoutMs: Long = 8_000,
+    private val timeoutMs: Long = SOURCE_DEADLINE_MS + 3_000,
     private val clock: () -> Long = System::currentTimeMillis
 ) : NavigationRouteProvider {
     override suspend fun routes(origin: GeoPoint, destination: GeoPoint, policy: RoutePolicy): List<RouteOption> {

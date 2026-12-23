@@ -7,45 +7,53 @@ import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.hypot
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
-/** Weather alerts for places along each route. The API answers per point, so the route is sampled. */
+/** Weather alerts for places along each route. */
 class NwsRoadEventProvider(
     private val http: SimpleHttpClient = SimpleHttpClient(),
     private val clock: () -> Long = System::currentTimeMillis,
     // The API asks every caller to identify itself.
     private val userAgent: String = "RoadGuard (github.com/CosmicGrub/RoadGuard)"
 ) : RouteEventSource {
-    override suspend fun report(routes: List<List<GeoPoint>>): RoadEventReport = coroutineScope {
+    override suspend fun report(routes: List<List<GeoPoint>>): RoadEventReport {
         val samples = samplePoints(routes)
+        if (samples.points.isEmpty()) return RoadEventReport(emptyList())
         val now = clock()
-        val slots = Semaphore(MAX_PARALLEL)
-        val answers = samples.map { point -> async { slots.withPermit { alerts(point, now) } } }.awaitAll()
-        val complete = samples.isNotEmpty() && samples.size < MAX_SAMPLES && answers.none { it == null }
-        RoadEventReport(
-            events = merge(answers.filterNotNull().flatten()),
+        // Storm warnings are drawn as polygons that can fit between two samples, so those are fetched for the
+        // whole country and matched here. Zone alerts have no outline and can only be asked for by point.
+        val requests: List<suspend () -> Answer> =
+            listOf(suspend { Answer(NwsAlertParser.events(fetch(STORM_ALERTS), SOURCE, now)) }) +
+                samples.points.map { point -> suspend { alertsAt(point, now) } }
+        val answers = gather(requests, MAX_PARALLEL) { it() }
+        val complete = samples.complete && answers.all { it != null && it.covered }
+        return RoadEventReport(
+            events = merge(answers.flatMap { it?.events.orEmpty() }),
             checked = if (complete) setOf(RoadCondition.WEATHER) else emptySet()
         )
     }
 
-    private suspend fun alerts(point: GeoPoint, now: Long): List<RoadEvent>? = try {
+    private class Answer(val events: List<RoadEvent>, val covered: Boolean = true)
+
+    private suspend fun alertsAt(point: GeoPoint, now: Long): Answer {
         val near = EventShape.Places(listOf(point), SAMPLE_REACH_METERS)
-        NwsAlertParser.events(http.get(url(point), mapOf("User-Agent" to userAgent)), SOURCE, now, near)
-    } catch (cancel: CancellationException) {
-        throw cancel
-    } catch (failure: Exception) {
-        null
+        val events = NwsAlertParser.events(fetch(alertsUrl(point)), SOURCE, now, near)
+        // No alerts abroad only means the service does not watch that place, which it says here with a 404.
+        val covered = try {
+            fetch(coverageUrl(point))
+            true
+        } catch (failure: ProviderHttpException) {
+            false
+        }
+        return Answer(events, covered)
     }
+
+    private suspend fun fetch(url: String) = http.get(url, mapOf("User-Agent" to userAgent))
 
     /** One zone alert is returned for every sample inside the zone; it applies at all of them. */
     private fun merge(events: List<RoadEvent>): List<RoadEvent> =
         events.groupBy { it.id }.values.map { same ->
-            val first = same.first()
+            // The outline says more than the sample it was also found at.
+            val first = same.firstOrNull { it.shape is EventShape.Area } ?: same.first()
             val shape = first.shape
             if (shape !is EventShape.Places) first
             else first.copy(shape = shape.copy(points = same.flatMap { it.shape.points }.distinct()))
@@ -53,21 +61,41 @@ class NwsRoadEventProvider(
 
     companion object {
         private const val SOURCE = "National Weather Service"
-        private const val MAX_PARALLEL = 6
+        private const val MAX_PARALLEL = 8
         internal const val MAX_SAMPLES = 60
         internal const val SAMPLE_SPACING_METERS = 25_000.0
         private const val SAMPLE_REACH_METERS = 15_000.0
         private const val METERS_PER_DEGREE = 111_195.0
 
-        internal fun url(point: GeoPoint): String =
-            "https://api.weather.gov/alerts/active?status=actual&message_type=alert,update&point=" +
-                String.format(Locale.US, "%.4f,%.4f", point.latitude, point.longitude)
+        private const val ALERTS = "https://api.weather.gov/alerts/active?status=actual&message_type=alert,update"
 
-        /** Points no further apart than the spacing. Samples shared by alternative routes are asked for once. */
-        internal fun samplePoints(routes: List<List<GeoPoint>>): List<GeoPoint> {
+        internal val STORM_ALERTS = "$ALERTS&event=" + listOf(
+            "Tornado Warning", "Severe Thunderstorm Warning", "Extreme Wind Warning", "Flash Flood Warning",
+            "Flood Warning", "Flood Advisory", "Snow Squall Warning", "Dust Storm Warning", "Dust Advisory"
+        ).joinToString(",") { it.replace(" ", "%20") }
+
+        private fun alertsUrl(point: GeoPoint) = "$ALERTS&point=${text(point)}"
+        private fun coverageUrl(point: GeoPoint) = "https://api.weather.gov/points/${text(point)}"
+        private fun text(point: GeoPoint) =
+            String.format(Locale.US, "%.4f,%.4f", point.latitude, Longitudes.delta(0.0, point.longitude))
+
+        internal class Samples(val points: List<GeoPoint>, val complete: Boolean)
+
+        /** Very long trips are sampled further apart, evenly over every alternative, and count as incomplete. */
+        internal fun samplePoints(routes: List<List<GeoPoint>>): Samples {
+            var spacing = SAMPLE_SPACING_METERS
+            while (true) {
+                val points = samplePoints(routes, spacing)
+                if (points.size <= MAX_SAMPLES) return Samples(points, spacing == SAMPLE_SPACING_METERS)
+                spacing *= 1.5
+            }
+        }
+
+        /** Samples shared by alternative routes are asked for once. */
+        private fun samplePoints(routes: List<List<GeoPoint>>, spacing: Double): List<GeoPoint> {
             val samples = mutableListOf<GeoPoint>()
             fun add(point: GeoPoint) {
-                if (samples.none { meters(it, point) < SAMPLE_SPACING_METERS / 5 }) samples += point
+                if (samples.none { meters(it, point) < spacing / 5 }) samples += point
             }
             for (route in routes) {
                 route.firstOrNull()?.let(::add)
@@ -77,7 +105,7 @@ class NwsRoadEventProvider(
                     val steps = ceil(length / 5_000.0).toInt().coerceAtLeast(1)
                     for (step in 1..steps) {
                         sinceSample += length / steps
-                        if (sinceSample < SAMPLE_SPACING_METERS) continue
+                        if (sinceSample < spacing) continue
                         val t = step.toDouble() / steps
                         add(GeoPoint(
                             a.latitude + (b.latitude - a.latitude) * t,
@@ -88,7 +116,7 @@ class NwsRoadEventProvider(
                 }
                 route.lastOrNull()?.let(::add)
             }
-            return samples.take(MAX_SAMPLES)
+            return samples
         }
 
         private fun meters(a: GeoPoint, b: GeoPoint): Double = hypot(

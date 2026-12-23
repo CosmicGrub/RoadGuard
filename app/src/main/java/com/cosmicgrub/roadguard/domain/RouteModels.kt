@@ -24,10 +24,12 @@ data class RoadEvent(
     /** Feeds may omit an end time; an event without one must still age out. */
     fun activeUntilEpochMs(): Long = expiresAtEpochMs ?: (lastVerifiedEpochMs + type.defaultLifetimeMs)
 
-    fun isActiveAt(epochMs: Long): Boolean = firstSeenEpochMs <= epochMs && epochMs < activeUntilEpochMs()
+    /** A phone clock that runs slow must not hide a warning that was just issued. */
+    fun isActiveAt(epochMs: Long): Boolean = firstSeenEpochMs <= epochMs + CLOCK_SKEW_MS && epochMs < activeUntilEpochMs()
 }
 
 private const val MINUTE_MS = 60_000L
+private const val CLOCK_SKEW_MS = 5 * MINUTE_MS
 private const val HOUR_MS = 60 * MINUTE_MS
 
 /** How long a report stays believable when its source gives no end time. */

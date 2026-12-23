@@ -69,6 +69,20 @@ class NavigationViewModelTest {
         assertEquals(listOf(false, true), policies.map { it.tollsAllowed })
     }
 
+    @Test fun routesWaitForAFreshPosition() = runTest {
+        model.setOrigin(here)
+        model.chooseDestination(fast); advanceUntilIdle()
+        model.setOrigin(null)
+        model.setPolicy(RoutePolicy(tollsAllowed = true)); advanceUntilIdle()
+        assertTrue("old switches no longer apply", state.routes.isEmpty())
+        val moved = GeoPoint(31.5, -97.0)
+        model.setOrigin(moved); advanceUntilIdle()
+        assertEquals(moved, state.routes.single().geometry.first())
+        assertNull(state.error)
+        model.setOrigin(here); advanceUntilIdle()
+        assertEquals(2, policies.size)
+    }
+
     @Test fun typingClearsOldSuggestionsWithoutAnError() = runTest {
         model.queryChanged("slo"); advanceUntilIdle()
         assertEquals(1, state.suggestions.size)

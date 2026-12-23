@@ -37,8 +37,10 @@ class RouteEventMatcherTest {
     }
 
     @Test fun eventThatHasNotStartedDoesNotAffectRoute() {
-        val later = event("l", 31.005, -97.0).copy(firstSeenEpochMs = 2000)
+        val later = event("l", 31.005, -97.0).copy(firstSeenEpochMs = hour)
         assertTrue(RouteEventMatcher.impacts(northbound, listOf(later), nowEpochMs = 1000).isEmpty())
+        val justIssued = later.copy(firstSeenEpochMs = 120_000)
+        assertEquals(1, RouteEventMatcher.impacts(northbound, listOf(justIssued), nowEpochMs = 1000).size)
     }
 
     @Test fun areaMatchesWhenRouteIsInsideOrCrossesIt() {
@@ -56,6 +58,13 @@ class RouteEventMatcherTest {
         assertFalse("opposite carriageway", on(GeoPoint(31.02, -97.0001), GeoPoint(31.01, -97.0001)))
         assertFalse("cross street", on(GeoPoint(31.01, -97.01), GeoPoint(31.01, -96.99)))
         assertFalse("parallel road 100 m away", on(GeoPoint(31.01, -97.00105), GeoPoint(31.02, -97.00105)))
+    }
+
+    @Test fun closureEndsMustBeReachedInOrder() {
+        val start = GeoPoint(31.01, -97.0)
+        val end = GeoPoint(31.02, -97.0)
+        assertTrue(RouteEventMatcher.isOnRoute(Places(listOf(start, end)), northbound))
+        assertFalse(RouteEventMatcher.isOnRoute(Places(listOf(end, start)), northbound))
     }
 
     @Test fun matchesAcrossTheAntimeridian() {

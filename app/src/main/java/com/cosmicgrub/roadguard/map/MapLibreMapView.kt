@@ -14,6 +14,7 @@ import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.location.LocationComponentActivationOptions
@@ -38,6 +39,7 @@ class MapLibreMapView(
     private var latestLocation: DriverLocation? = null
     private var framedRoute: List<GeoPoint>? = null
     private var framedDriver = false
+    private var following = true
     private var restored = false
     private var destroyed = false
 
@@ -47,6 +49,9 @@ class MapLibreMapView(
         mapView = MapView(context)
         addView(mapView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         mapView.getMapAsync { map ->
+            map.addOnCameraMoveStartedListener { reason ->
+                if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) following = false
+            }
             map.setStyle(Style.Builder().fromUri(config.styleUri)) { style ->
                 ensureRouteLayers(style)
                 val start = latest.viewport
@@ -72,7 +77,7 @@ class MapLibreMapView(
             val selected = model.routes.firstOrNull { it.candidate.id == model.selectedRouteId }
             val points = selected?.geometry.orEmpty()
             val bounds = MapCameraBounds.forPoints(points)
-            // Move the camera only for a new route or the first fix, so the driver can pan and zoom freely.
+            // Move the camera only for a new route, or to follow the driver until they move the map themselves.
             if (bounds != null) {
                 if (points == framedRoute) return@getMapAsync
                 framedRoute = points
@@ -86,9 +91,13 @@ class MapLibreMapView(
             } else {
                 framedRoute = null
                 val driver = model.userLocation
-                if (driver == null || framedDriver) return@getMapAsync
+                if (driver == null || !following) return@getMapAsync
+                val target = LatLng(driver.latitude, driver.longitude)
+                map.animateCamera(
+                    if (framedDriver) CameraUpdateFactory.newLatLng(target)
+                    else CameraUpdateFactory.newLatLngZoom(target, 15.0)
+                )
                 framedDriver = true
-                map.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(driver.latitude, driver.longitude), 15.0))
             }
         }
     }

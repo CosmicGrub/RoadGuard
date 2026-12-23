@@ -19,8 +19,13 @@ class NavigationViewModel(private val controller: NavigationController) : ViewMo
     private var policy = RoutePolicy()
     private var searchJob: Job? = null
     private var routeJob: Job? = null
+    private var awaitingOrigin = false
 
-    fun setOrigin(origin: GeoPoint) = mutableState.update { it.copy(origin = origin) }
+    /** Null while the driver's position is unknown. Routes asked for in that time are looked up once it is known. */
+    fun setOrigin(origin: GeoPoint?) {
+        mutableState.update { it.copy(origin = origin) }
+        if (origin != null && awaitingOrigin) mutableState.value.destination?.let(::requestRoutes)
+    }
 
     /** Routes found under the old switches may break the new ones, so they are looked up again. */
     fun setPolicy(policy: RoutePolicy) {
@@ -65,6 +70,7 @@ class NavigationViewModel(private val controller: NavigationController) : ViewMo
     private fun requestRoutes(place: PlaceSuggestion) {
         routeJob?.cancel()
         val origin = mutableState.value.origin
+        awaitingOrigin = origin == null
         mutableState.update {
             it.copy(
                 routes = emptyList(),

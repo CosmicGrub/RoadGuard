@@ -16,7 +16,10 @@ fun rememberDriverLocation(enabled: Boolean): DriverLocation? {
     var location by remember { mutableStateOf<DriverLocation?>(null) }
 
     LaunchedEffect(source, lifecycleOwner, enabled) {
-        if (!enabled) return@LaunchedEffect
+        if (!enabled) {
+            location = null
+            return@LaunchedEffect
+        }
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             try {
                 source.start()

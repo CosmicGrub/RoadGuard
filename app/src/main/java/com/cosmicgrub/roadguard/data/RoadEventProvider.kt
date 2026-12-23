@@ -2,6 +2,13 @@ package com.cosmicgrub.roadguard.data
 
 import com.cosmicgrub.roadguard.domain.RoadCondition
 import com.cosmicgrub.roadguard.domain.RoadEvent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What a source found, and which conditions its answer covers for the whole of every route asked about. */
 data class RoadEventReport(
@@ -13,6 +20,26 @@ interface RouteEventSource {
     /** Must leave a condition out of [RoadEventReport.checked] when any part of the lookup failed. */
     suspend fun report(routes: List<List<GeoPoint>>): RoadEventReport
 }
+
+/** How long one source may spend on all its requests together. */
+internal const val SOURCE_DEADLINE_MS = 7_000L
+
+/** Runs requests side by side under one deadline. Whatever fails or is late becomes null; the rest is kept. */
+internal suspend fun <T, R : Any> gather(items: List<T>, parallel: Int, request: suspend (T) -> R): List<R?> =
+    coroutineScope {
+        val slots = Semaphore(parallel)
+        items.map { item ->
+            async {
+                try {
+                    withTimeoutOrNull(SOURCE_DEADLINE_MS) { slots.withPermit { request(item) } }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (failure: Exception) {
+                    null
+                }
+            }
+        }.awaitAll()
+    }
 
 /** Longitude arithmetic that stays correct across the antimeridian. */
 object Longitudes {
