@@ -32,6 +32,7 @@ object HereJsonParser {
                 var distance = 0.0
                 var duration = 0.0
                 val notices = mutableListOf<String>()
+                val criticalNotices = mutableListOf<String>()
                 for (j in 0 until sections.length()) {
                     val section = sections.getJSONObject(j)
                     val summary = section.optJSONObject("summary")
@@ -41,10 +42,13 @@ object HereJsonParser {
                     if (polyline.isNotBlank()) decoded += HereFlexiblePolyline.decode(polyline)
                     val noticeArray = section.optJSONArray("notices")
                     if (noticeArray != null) for (k in 0 until noticeArray.length()) {
-                        notices += noticeArray.getJSONObject(k).optString("code")
+                        val notice = noticeArray.getJSONObject(k)
+                        val code = notice.optString("code")
+                        notices += code
+                        if (notice.optString("severity").equals("critical", ignoreCase = true)) criticalNotices += code
                     }
                 }
-                add(HereRouteSection(route.optString("id", "route-$i"), distance, duration, decoded, notices))
+                add(HereRouteSection(route.optString("id", "route-$i"), distance, duration, decoded, notices, criticalNotices))
             }
         }
     }
@@ -55,5 +59,6 @@ data class HereRouteSection(
     val distanceMeters: Double,
     val durationSeconds: Double,
     val geometry: List<GeoPoint>,
-    val noticeCodes: List<String>
+    val noticeCodes: List<String>,
+    val criticalNoticeCodes: List<String> = emptyList()
 )

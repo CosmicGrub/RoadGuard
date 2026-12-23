@@ -15,7 +15,8 @@ class HereRequestBuilderTest {
     @Test fun tollBlockedRouteExplicitlyRequestsTollAvoidance() {
         val url = HereRequestBuilder.route(config, GeoPoint(31.0,-97.0), GeoPoint(32.0,-96.0), true)
         assertTrue(url.contains("avoid%5Bfeatures%5D=tollRoad"))
-        assertTrue(url.contains("return=polyline,summary,notices"))
+        assertTrue(url.contains("return=polyline,summary&"))
+        assertFalse(url.contains("notices"))
     }
 
     @Test fun tollAllowedRouteDoesNotRequestTollAvoidance() {
