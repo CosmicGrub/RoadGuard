@@ -31,9 +31,10 @@ class AndroidLocationSource(private val context: Context) : LocationSource, Loca
         ).filter { it in manager.allProviders }
         providers.mapNotNull { manager.getLastKnownLocation(it) }
             .filter { FixFilter.isFresh((SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos) / 1_000_000) }
-            .maxByOrNull { it.elapsedRealtimeNanos }
-            ?.let(::publish)
-        providers.forEach { manager.requestLocationUpdates(it, 1_000L, 3f, this, context.mainLooper) }
+            .sortedByDescending { it.provider == LocationManager.GPS_PROVIDER } // so the filter can judge the network fix
+            .forEach(::publish)
+        // No minimum distance: a parked car must keep reporting, or GPS would look silent and its position out of date.
+        providers.forEach { manager.requestLocationUpdates(it, 1_000L, 0f, this, context.mainLooper) }
     }
 
     override suspend fun stop() = manager.removeUpdates(this)
@@ -45,7 +46,8 @@ class AndroidLocationSource(private val context: Context) : LocationSource, Loca
 
     private fun publish(location: Location) {
         val fromGps = location.provider == LocationManager.GPS_PROVIDER
-        if (!filter.accept(fromGps, location.elapsedRealtimeNanos / 1_000_000)) return
+        val accuracy = location.accuracy.takeIf { location.hasAccuracy() }
+        if (!filter.accept(fromGps, location.elapsedRealtimeNanos / 1_000_000, accuracy)) return
         updates.tryEmit(DriverLocation(
             GeoPoint(location.latitude, location.longitude),
             location.accuracy,
