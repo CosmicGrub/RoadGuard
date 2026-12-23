@@ -58,3 +58,42 @@ test('accepts JWKS at a distinct trusted HTTPS discovery origin',async()=>{
  const validate=createOidcValidator({issuer,audience,fetchImpl,clock:()=>now*1000});
  assert.equal(await validate(jwt(claims())),subjectId('driver_123'));
 });
+
+test('made-up key IDs cannot make the gateway keep asking the provider',async()=>{
+ const s=setup();
+ assert.equal(await s.validate(jwt(claims())),subjectId('driver_123'));
+ for(let i=0;i<20;i++) assert.equal(await s.validate(jwt(claims(),{alg:'RS256',kid:'made-up-'+i})),null);
+ assert.equal(s.getCalls(),2);
+ assert.equal(await s.validate(jwt(claims())),subjectId('driver_123'));
+});
+test('callers that arrive together share one key request',async()=>{
+ const s=setup();
+ const got=await Promise.all(Array.from({length:10},()=>s.validate(jwt(claims()))));
+ assert.deepEqual(got,Array(10).fill(subjectId('driver_123')));
+ assert.equal(s.getCalls(),2);
+});
+test('a rotated key is accepted once the wait has passed, and a failed load is retried',async()=>{
+ let t=now*1000,keys=[{...jwk,kid:'old-key'}],up=false,calls=0;
+ const fetchImpl=async url=>{calls++;return url.endsWith('/keys')?{ok:true,json:async()=>({keys})}:{ok:up,json:async()=>({issuer,jwks_uri:issuer+'/keys'})};};
+ const validate=createOidcValidator({issuer,audience,fetchImpl,clock:()=>t});
+ const token=jwt(claims());
+ assert.equal(await validate(token),null);
+ up=true;
+ assert.equal(await validate(token),null);
+ assert.equal(calls,1);
+ t+=5000;
+ assert.equal(await validate(token),null);
+ keys=[jwk];
+ assert.equal(await validate(token),null);
+ t+=30000;
+ assert.equal(await validate(token),subjectId('driver_123'));
+});
+test('an issuer that ends in a slash is compared exactly',async()=>{
+ const slashed=issuer+'/';
+ const urls=[];
+ const fetchImpl=async url=>{urls.push(url);return {ok:true,json:async()=>url.endsWith('/keys')?{keys:[jwk]}:{issuer:slashed,jwks_uri:issuer+'/keys'}};};
+ const validate=createOidcValidator({issuer:slashed,audience,fetchImpl,clock:()=>now*1000});
+ assert.notEqual(await validate(jwt(claims({iss:slashed}))),null);
+ assert.equal(await validate(jwt(claims())),null);
+ assert.equal(urls[0],issuer+'/.well-known/openid-configuration');
+});
