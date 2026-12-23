@@ -3,9 +3,12 @@ package com.cosmicgrub.roadguard.data
 import com.cosmicgrub.roadguard.domain.RoadEvent
 import com.cosmicgrub.roadguard.domain.RoadEventType
 import org.json.JSONObject
-import java.time.Instant
+import java.time.OffsetDateTime
 
+/** Reads WZDx 4.x work zone feeds: https://github.com/usdot-jpo-ode/wzdx */
 object WzdxParser {
+    private val inactiveStatuses = setOf("planned", "pending", "completed", "cancelled")
+
     fun events(json: String, source: String, fetchedAtEpochMs: Long): List<RoadEvent> {
         val features = JSONObject(json).optJSONArray("features") ?: return emptyList()
         return buildList {
@@ -13,40 +16,37 @@ object WzdxParser {
                 val feature = features.optJSONObject(i) ?: continue
                 val properties = feature.optJSONObject("properties") ?: continue
                 val core = properties.optJSONObject("core_details") ?: properties
-                val status = core.optString("event_status", properties.optString("event_status"))
-                if (status.equals("completed", true) || status.equals("cancelled", true)) continue
-                val geometry = feature.optJSONObject("geometry") ?: continue
-                val point = representativePoint(geometry) ?: continue
-                val id = feature.optString("id", core.optString("id", "wzdx-$i"))
-                val type = classify(properties, core)
-                val start = instant(core.optString("start_date")) ?: fetchedAtEpochMs
-                val end = instant(core.optString("end_date"))
+                if (text(properties, core, "event_status").lowercase() in inactiveStatuses) continue
+                // A detour feature is the open road traffic is sent onto, not the closed one.
+                if (text(core, properties, "event_type").equals("detour", true)) continue
+                val start = instant(text(properties, core, "start_date")) ?: fetchedAtEpochMs
+                if (start > fetchedAtEpochMs) continue
+                val shape = GeoJsonGeometry.shape(feature.optJSONObject("geometry")) ?: continue
+                val type = classify(text(properties, core, "vehicle_impact"))
+                val anchor = shape.points[shape.points.size / 2]
                 add(RoadEvent(
-                    id = id,
+                    id = feature.optString("id", core.optString("id", "wzdx-$i")),
                     type = type,
-                    latitude = point.latitude,
-                    longitude = point.longitude,
+                    latitude = anchor.latitude,
+                    longitude = anchor.longitude,
                     severity = severity(type),
                     confidence = 0.9,
                     source = source,
                     firstSeenEpochMs = start,
-                    lastVerifiedEpochMs = fetchedAtEpochMs,
-                    expiresAtEpochMs = end
+                    lastVerifiedEpochMs = (instant(text(core, properties, "update_date")) ?: fetchedAtEpochMs)
+                        .coerceAtMost(fetchedAtEpochMs),
+                    expiresAtEpochMs = instant(text(properties, core, "end_date")),
+                    shape = shape
                 ))
             }
         }
     }
 
-    private fun classify(properties: JSONObject, core: JSONObject): RoadEventType {
-        val eventType = properties.optString("road_event_type")
-        val laneClosures = core.optJSONArray("vehicle_impact")?.length() ?: 0
-        val description = core.optString("description")
-        return when {
-            eventType.contains("detour", true) -> RoadEventType.ROAD_CLOSURE
-            description.contains("closed", true) -> RoadEventType.ROAD_CLOSURE
-            laneClosures > 0 -> RoadEventType.LANE_CLOSURE
-            else -> RoadEventType.CONSTRUCTION
-        }
+    private fun classify(vehicleImpact: String): RoadEventType = when {
+        vehicleImpact == "all-lanes-closed" -> RoadEventType.ROAD_CLOSURE
+        vehicleImpact.startsWith("some-lanes-closed") || vehicleImpact == "alternating-one-way" ->
+            RoadEventType.LANE_CLOSURE
+        else -> RoadEventType.CONSTRUCTION
     }
 
     private fun severity(type: RoadEventType) = when (type) {
@@ -55,18 +55,11 @@ object WzdxParser {
         else -> 3
     }
 
-    private fun representativePoint(geometry: JSONObject): GeoPoint? {
-        val coords = geometry.optJSONArray("coordinates") ?: return null
-        return when (geometry.optString("type")) {
-            "Point" -> if (coords.length() >= 2) GeoPoint(coords.optDouble(1), coords.optDouble(0)) else null
-            "LineString" -> {
-                val p = coords.optJSONArray(coords.length() / 2) ?: return null
-                if (p.length() >= 2) GeoPoint(p.optDouble(1), p.optDouble(0)) else null
-            }
-            else -> null
-        }
-    }
+    /** Feeds on older versions keep some fields in the other object, so look in both. */
+    private fun text(first: JSONObject, second: JSONObject, name: String): String =
+        first.optString(name).ifBlank { second.optString(name) }
 
     private fun instant(value: String): Long? =
-        value.takeIf { it.isNotBlank() }?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+        value.takeIf { it.isNotBlank() }
+            ?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
 }

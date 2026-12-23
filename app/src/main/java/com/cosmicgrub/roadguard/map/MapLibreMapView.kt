@@ -1,10 +1,16 @@
 package com.cosmicgrub.roadguard.map
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
 import com.cosmicgrub.roadguard.data.GeoPoint
+import androidx.core.content.ContextCompat
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
@@ -27,15 +33,30 @@ class MapLibreMapView(
     context: Context,
     private val config: MapLibreConfig
 ) : FrameLayout(context), MapRenderer {
-    private val mapView = MapView(context)
+    private val mapView: MapView
     private var latest = MapUiModel()
+    private var latestLocation: DriverLocation? = null
+    private var framedRoute: List<GeoPoint>? = null
+    private var framedDriver = false
+    private var restored = false
+    private var destroyed = false
 
     init {
+        // MapView refuses to start until the library has been initialised.
+        MapLibre.getInstance(context.applicationContext)
+        mapView = MapView(context)
         addView(mapView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         mapView.getMapAsync { map ->
             map.setStyle(Style.Builder().fromUri(config.styleUri)) { style ->
                 ensureRouteLayers(style)
+                val start = latest.viewport
+                if (!restored) map.cameraPosition = CameraPosition.Builder()
+                    .target(LatLng(start.center.latitude, start.center.longitude))
+                    .zoom(start.zoom).bearing(start.bearing).tilt(start.pitch)
+                    .build()
                 render(latest)
+                // Anything received while the style was loading could not be drawn yet.
+                latestLocation?.let(::showDriverLocation)
             }
         }
     }
@@ -50,7 +71,11 @@ class MapLibreMapView(
 
             val selected = model.routes.firstOrNull { it.candidate.id == model.selectedRouteId }
             val points = selected?.geometry.orEmpty()
-            MapCameraBounds.forPoints(points)?.let { bounds ->
+            val bounds = MapCameraBounds.forPoints(points)
+            // Move the camera only for a new route or the first fix, so the driver can pan and zoom freely.
+            if (bounds != null) {
+                if (points == framedRoute) return@getMapAsync
+                framedRoute = points
                 map.easeCamera(CameraUpdateFactory.newLatLngBounds(
                     LatLngBounds.Builder()
                         .include(LatLng(bounds.southWest.latitude, bounds.southWest.longitude))
@@ -58,17 +83,26 @@ class MapLibreMapView(
                         .build(),
                     96
                 ))
-            } ?: model.userLocation?.let { map.animateCamera(
-                CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 15.0)
-            ) }
+            } else {
+                framedRoute = null
+                val driver = model.userLocation
+                if (driver == null || framedDriver) return@getMapAsync
+                framedDriver = true
+                map.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(driver.latitude, driver.longitude), 15.0))
+            }
         }
     }
 
     fun showDriverLocation(location: DriverLocation) {
+        latestLocation = location
         mapView.getMapAsync { map ->
             val style = map.style ?: return@getMapAsync
             val component = map.locationComponent
             if (!component.isLocationComponentActivated) {
+                // Approximate location is enough to draw the driver.
+                val allowed = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                    .any { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
+                if (!allowed) return@getMapAsync
                 component.activateLocationComponent(
                     LocationComponentActivationOptions.builder(context, style)
                         .useDefaultLocationEngine(false)
@@ -76,8 +110,8 @@ class MapLibreMapView(
                         .build()
                 )
                 component.isLocationComponentEnabled = true
-                component.renderMode = RenderMode.COMPASS
             }
+            component.renderMode = if (location.bearingDegrees != null) RenderMode.GPS else RenderMode.COMPASS
             component.forceLocationUpdate(MapLocation.android(location))
         }
     }
@@ -94,12 +128,23 @@ class MapLibreMapView(
         }
     }
 
+    fun onCreate(savedState: Bundle?) {
+        restored = savedState != null
+        mapView.onCreate(savedState)
+    }
+
+    fun onSaveInstanceState(outState: Bundle) = mapView.onSaveInstanceState(outState)
     fun onStart() = mapView.onStart()
     fun onResume() = mapView.onResume()
     fun onPause() = mapView.onPause()
     fun onStop() = mapView.onStop()
     fun onLowMemory() = mapView.onLowMemory()
-    fun onDestroy() = mapView.onDestroy()
+
+    fun onDestroy() {
+        if (destroyed) return
+        destroyed = true
+        mapView.onDestroy()
+    }
 
     companion object {
         private const val ROUTES_SOURCE = "roadguard-routes"

@@ -17,6 +17,12 @@ class RouteIntelligenceTest {
         assertTrue(RouteFirewall.inspect(enriched, RoutePolicy()).any { it.label == "Closures" && it.status == FirewallStatus.BLOCKED })
     }
 
+    @Test fun barelyCredibleClosureDoesNotBlock() {
+        val geometry = listOf(GeoPoint(31.0,-97.0), GeoPoint(31.01,-97.0))
+        val summary = RouteIntelligence.summarize(geometry, listOf(event("c", RoadEventType.ROAD_CLOSURE, confidence = 0.2)), 1000)
+        assertEquals(0, summary.closureCount)
+    }
+
     @Test fun weatherRiskUsesSeverityAndConfidence() {
         val geometry = listOf(GeoPoint(31.0,-97.0), GeoPoint(31.01,-97.0))
         val summary = RouteIntelligence.summarize(geometry, listOf(event("w", RoadEventType.SEVERE_WEATHER, 4, 0.5)), 1000)

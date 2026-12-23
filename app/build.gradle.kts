@@ -10,10 +10,10 @@ val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use(::load)
 }
-val hereApiKey = providers.environmentVariable("HERE_API_KEY").orNull
+val hereApiKey = providers.environmentVariable("HERE_API_KEY").orNull?.takeIf { it.isNotBlank() }
     ?: localProperties.getProperty("HERE_API_KEY")
     ?: ""
-val tollVerificationEndpoint = providers.environmentVariable("TOLL_VERIFICATION_ENDPOINT").orNull
+val tollVerificationEndpoint = providers.environmentVariable("TOLL_VERIFICATION_ENDPOINT").orNull?.takeIf { it.isNotBlank() }
     ?: localProperties.getProperty("TOLL_VERIFICATION_ENDPOINT")
     ?: ""
 

@@ -11,6 +11,13 @@ class HereJsonParserTest {
         assertEquals(31.134, place.latitude, 0.0001)
     }
 
+    @Test fun routeWithCriticalNoticeIsRejected() {
+        fun route(id: String, severity: String) =
+            """{"id":"$id","sections":[{"summary":{"length":1,"duration":1},"polyline":"BFoz5xJ67i1B1B7PzIhaxL7Y","notices":[{"code":"violatedClosure","severity":"$severity"}]}]}"""
+        val json = """{"routes":[${route("closed", "critical")},${route("open", "info")}]}"""
+        assertEquals(listOf("open"), HereJsonParser.routeSections(json).map { it.id })
+    }
+
     @Test fun aggregatesRouteAndDetectsTollAvoidNotice() {
         val json = """{"routes":[{"id":"r1","sections":[{"summary":{"length":1000,"duration":60},"polyline":"BFoz5xJ67i1B1B7PzIhaxL7Y","notices":[{"code":"avoidTollRoad"}]}]}]}"""
         val route = HereJsonParser.routeSections(json).single()
