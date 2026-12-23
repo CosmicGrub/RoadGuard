@@ -1,6 +1,9 @@
 package com.cosmicgrub.roadguard.map
 
+import android.os.Bundle
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -19,7 +22,10 @@ fun RoadGuardMap(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val map = remember { MapLibreMapView(context, config) }
+    val map = rememberSaveable(saver = Saver(
+        save = { view: MapLibreMapView -> Bundle().also(view::onSaveInstanceState) },
+        restore = { MapLibreMapView(context, config, it.apply { classLoader = context.classLoader }) }
+    )) { MapLibreMapView(context, config) }
 
     DisposableEffect(lifecycleOwner, map) {
         val observer = LifecycleEventObserver { _, event ->

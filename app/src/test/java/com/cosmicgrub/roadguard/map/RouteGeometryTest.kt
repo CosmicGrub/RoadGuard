@@ -17,4 +17,9 @@ class RouteGeometryTest {
         assertEquals(1, lines.size)
         assertTrue(lines.single().selected)
     }
+
+    @Test fun selectedRouteIsDrawnLast() {
+        val points = listOf(GeoPoint(1.0, 1.0), GeoPoint(2.0, 2.0))
+        assertEquals("a", RouteGeometry.lines(listOf(option("a", points), option("b", points)), "a").last().id)
+    }
 }

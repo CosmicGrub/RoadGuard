@@ -9,5 +9,5 @@ object RouteGeometry {
     fun lines(routes: List<RouteOption>, selectedId: String?): List<RouteLine> =
         routes.filter { it.geometry.size >= 2 }.map {
             RouteLine(it.candidate.id, it.geometry, it.candidate.id == selectedId)
-        }
+        }.sortedBy { it.selected } // Later features draw on top, so alternatives cannot cover the selected route.
 }
