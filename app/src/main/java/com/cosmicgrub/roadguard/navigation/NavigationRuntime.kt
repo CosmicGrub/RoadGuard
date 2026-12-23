@@ -14,6 +14,7 @@ import com.cosmicgrub.roadguard.data.WzdxRoadEventProvider
 class NavigationRuntime(
     provider: ExternalNavigationAdapter,
     tollVerificationEndpoint: String? = null,
+    tollAccessTokenProvider: suspend () -> String? = { null },
     workZoneFeeds: List<WzdxFeed> = emptyList(),
     eventSources: List<RouteEventSource> =
         listOf(NwsRoadEventProvider()) + listOfNotNull(
@@ -27,7 +28,7 @@ class NavigationRuntime(
         if (tollVerificationEndpoint.isNullOrBlank()) informed
         else IndependentTollRouteProvider(
             informed,
-            RoadGuardBackendTollEvidence(RoadGuardTollVerifierConfig(tollVerificationEndpoint))
+            RoadGuardBackendTollEvidence(RoadGuardTollVerifierConfig(tollVerificationEndpoint, tollAccessTokenProvider))
         )
 
     val controller = NavigationController(places = provider, routing = routing)
