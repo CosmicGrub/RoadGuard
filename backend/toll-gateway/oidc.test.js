@@ -58,3 +58,56 @@ test('accepts JWKS at a distinct trusted HTTPS discovery origin',async()=>{
  const validate=createOidcValidator({issuer,audience,fetchImpl,clock:()=>now*1000});
  assert.equal(await validate(jwt(claims())),subjectId('driver_123'));
 });
+
+function provider(options={}){
+ const state={calls:0,time:now*1000,keys:[jwk],up:true};
+ const id=options.issuer??issuer;
+ const fetchImpl=async url=>{
+  state.calls++;
+  if(!state.up)throw Error('provider down');
+  if(url===issuer+'/.well-known/openid-configuration')return {ok:true,json:async()=>({issuer:id,jwks_uri:issuer+'/keys'})};
+  if(url===issuer+'/keys')return {ok:true,json:async()=>({keys:state.keys})};
+  throw Error('unexpected URL '+url);
+ };
+ state.validate=createOidcValidator({issuer:id,audience,fetchImpl,clock:()=>state.time});
+ return state;
+}
+const unknownKey=n=>jwt(claims(),{alg:'RS256',kid:'made-up-'+n});
+
+test('invented key IDs cannot flood the identity provider',async()=>{
+ const p=provider();
+ assert.notEqual(await p.validate(jwt(claims())),null);
+ for(let i=0;i<20;i++)assert.equal(await p.validate(unknownKey(i)),null);
+ assert.equal(p.calls,2);
+ p.time+=10_000;
+ await Promise.all(Array.from({length:20},(_,i)=>p.validate(unknownKey(i))));
+ assert.equal(p.calls,4);
+ assert.notEqual(await p.validate(jwt(claims())),null);
+});
+test('simultaneous first requests share one key lookup',async()=>{
+ const p=provider();
+ const subjects=await Promise.all(Array.from({length:10},()=>p.validate(jwt(claims()))));
+ assert.ok(subjects.every(s=>s===subjectId('driver_123')));
+ assert.equal(p.calls,2);
+});
+test('a rotated key is picked up after the cooldown',async()=>{
+ const p=provider();
+ p.keys=[];
+ assert.equal(await p.validate(jwt(claims())),null);
+ p.keys=[null,jwk];
+ assert.equal(await p.validate(jwt(claims())),null);
+ p.time+=10_000;
+ assert.equal(await p.validate(jwt(claims())),subjectId('driver_123'));
+});
+test('recovers after the provider was unreachable',async()=>{
+ const p=provider();
+ p.up=false;
+ await assert.rejects(p.validate(jwt(claims())));
+ p.up=true;p.time+=10_000;
+ assert.equal(await p.validate(jwt(claims())),subjectId('driver_123'));
+});
+test('issuer with a trailing slash is matched exactly',async()=>{
+ const p=provider({issuer:issuer+'/'});
+ assert.notEqual(await p.validate(jwt(claims({iss:issuer+'/'}))),null);
+ assert.equal(await p.validate(jwt(claims())),null);
+});
