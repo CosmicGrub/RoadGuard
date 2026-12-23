@@ -5,8 +5,12 @@ import kotlin.math.*
 
 data class RouteEventImpact(
     val event: RoadEvent,
-    val distanceToRouteMeters: Double
+    val distanceToRouteMeters: Double,
+    /** The event lies along the route itself, not merely near it or on a crossing road. */
+    val onRoute: Boolean
 )
+
+private typealias Segment = Pair<GeoPoint, GeoPoint>
 
 object RouteEventMatcher {
     fun impacts(
@@ -16,31 +20,126 @@ object RouteEventMatcher {
         nowEpochMs: Long = System.currentTimeMillis()
     ): List<RouteEventImpact> {
         if (geometry.isEmpty()) return emptyList()
+        val route = if (geometry.size == 1) listOf(geometry[0] to geometry[0]) else geometry.zipWithNext()
         return events.asSequence()
-            .filter { it.expiresAtEpochMs == null || it.expiresAtEpochMs > nowEpochMs }
-            .map { event ->
-                val point = GeoPoint(event.latitude, event.longitude)
-                RouteEventImpact(event, distanceToPolylineMeters(point, geometry))
+            .filter { it.firstSeenEpochMs <= nowEpochMs && !expired(it, nowEpochMs) }
+            .mapNotNull { event ->
+                near(route, event, corridorMeters + event.reachMeters).takeIf { it.isNotEmpty() }?.let { impact(event, it) }
             }
             .filter { it.distanceToRouteMeters <= corridorMeters }
             .sortedBy { it.distanceToRouteMeters }
             .toList()
     }
 
-    private fun distanceToPolylineMeters(point: GeoPoint, line: List<GeoPoint>): Double {
-        if (line.size == 1) return haversineMeters(point, line.first())
-        return line.zipWithNext().minOf { (a, b) -> segmentDistanceMeters(point, a, b) }
+    private fun expired(event: RoadEvent, nowEpochMs: Long): Boolean {
+        val deadline = event.expiresAtEpochMs
+            ?: (event.lastVerifiedEpochMs + (maxAgeMs(event.type) ?: return false))
+        return deadline <= nowEpochMs
     }
 
-    private fun segmentDistanceMeters(p: GeoPoint, a: GeoPoint, b: GeoPoint): Double {
-        val lat0 = Math.toRadians(p.latitude)
-        fun xy(q: GeoPoint): Pair<Double, Double> {
-            val x = Math.toRadians(q.longitude - p.longitude) * cos(lat0) * EARTH_RADIUS_M
-            val y = Math.toRadians(q.latitude - p.latitude) * EARTH_RADIUS_M
-            return x to y
+    /** How long an event without an explicit deadline is trusted after it was last verified. */
+    private fun maxAgeMs(type: RoadEventType): Long? = when (type) {
+        RoadEventType.CONSTRUCTION, RoadEventType.ROAD_CLOSURE, RoadEventType.LANE_CLOSURE -> 7 * 24 * HOUR_MS
+        RoadEventType.FLOODING, RoadEventType.SNOW, RoadEventType.ICE, RoadEventType.SEVERE_WEATHER -> 6 * HOUR_MS
+        RoadEventType.CRASH, RoadEventType.POLICE_REPORTED,
+        RoadEventType.DISABLED_VEHICLE, RoadEventType.DEBRIS -> 2 * HOUR_MS
+        RoadEventType.PUBLIC_ALPR, RoadEventType.SPEED_CAMERA,
+        RoadEventType.RED_LIGHT_CAMERA, RoadEventType.TOLL_POINT -> null
+    }
+
+    /** Drops route segments too far from the event to matter, so long routes stay cheap to match. */
+    private fun near(route: List<Segment>, event: RoadEvent, marginMeters: Double): List<Segment> {
+        val shape = event.areas.flatten() + event.path + event.points
+        val origin = shape.first().longitude
+        val margin = marginMeters / METERS_PER_DEGREE
+        val lonMargin = margin / cos(Math.toRadians(shape.maxOf { abs(it.latitude) }.coerceAtMost(85.0)))
+        val south = shape.minOf { it.latitude } - margin; val north = shape.maxOf { it.latitude } + margin
+        val west = shape.minOf { longitudeDelta(origin, it.longitude) } - lonMargin
+        val east = shape.maxOf { longitudeDelta(origin, it.longitude) } + lonMargin
+        return route.filter { (a, b) ->
+            val ax = longitudeDelta(origin, a.longitude); val bx = longitudeDelta(origin, b.longitude)
+            max(a.latitude, b.latitude) >= south && min(a.latitude, b.latitude) <= north &&
+                max(ax, bx) >= west && min(ax, bx) <= east
         }
-        val (ax, ay) = xy(a); val (bx, by) = xy(b)
-        val dx = bx - ax; val dy = by - ay
+    }
+
+    private fun impact(event: RoadEvent, route: List<Segment>): RouteEventImpact {
+        if (event.areas.isNotEmpty()) {
+            val covered = event.areas.any { covers(it, route) }
+            val distance = if (covered) 0.0
+                else event.areas.minOf { ring -> ring.minOf { distanceMeters(it, route) } }
+            return RouteEventImpact(event, distance, covered)
+        }
+        if (event.path.size >= 2) {
+            val samples = densify(event.path)
+            val distances = samples.map { distanceMeters(it, route) }
+            // A crossing road touches the route at one spot; the routed road overlaps it for a stretch.
+            val overlap = distances.count { it <= SAME_ROAD_METERS } * (lengthMeters(event.path) / samples.size)
+            val needed = min(MIN_OVERLAP_METERS, lengthMeters(event.path) / 2)
+            return RouteEventImpact(event, distances.min(), overlap >= needed)
+        }
+        val distances = event.points.map { max(0.0, distanceMeters(it, route) - event.reachMeters) }
+        return RouteEventImpact(event, distances.min(), distances.max() <= SAME_ROAD_METERS)
+    }
+
+    private fun covers(ring: List<GeoPoint>, route: List<Segment>): Boolean {
+        if (ring.size < 3) return false
+        // Work in degrees relative to the ring so an antimeridian crossing stays contiguous.
+        val origin = ring.first().longitude
+        fun x(p: GeoPoint) = longitudeDelta(origin, p.longitude)
+        val edges = (ring + ring.first()).zipWithNext()
+
+        fun inside(p: GeoPoint): Boolean = edges.count { (a, b) ->
+            (a.latitude > p.latitude) != (b.latitude > p.latitude) &&
+                x(p) < (x(b) - x(a)) * (p.latitude - a.latitude) / (b.latitude - a.latitude) + x(a)
+        } % 2 == 1
+
+        fun side(a: GeoPoint, b: GeoPoint, p: GeoPoint) =
+            sign((x(b) - x(a)) * (p.latitude - a.latitude) - (b.latitude - a.latitude) * (x(p) - x(a)))
+
+        return route.any { (a, b) ->
+            inside(a) || inside(b) || edges.any { (c, d) ->
+                side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0
+            }
+        }
+    }
+
+    private fun lengthMeters(line: List<GeoPoint>): Double =
+        line.zipWithNext().sumOf { (a, b) -> haversineMeters(a, b) }
+
+    /** Evenly spaced samples, at most [MAX_SAMPLES] of them, so long events stay cheap to match. */
+    private fun densify(line: List<GeoPoint>): List<GeoPoint> {
+        val length = lengthMeters(line)
+        val step = max(SAMPLE_METERS, length / MAX_SAMPLES)
+        val samples = mutableListOf<GeoPoint>()
+        var next = step / 2
+        var walked = 0.0
+        for ((a, b) in line.zipWithNext()) {
+            val segment = haversineMeters(a, b)
+            while (next <= walked + segment && segment > 0.0) {
+                val t = (next - walked) / segment
+                samples += GeoPoint(
+                    a.latitude + (b.latitude - a.latitude) * t,
+                    a.longitude + longitudeDelta(a.longitude, b.longitude) * t
+                )
+                next += step
+            }
+            walked += segment
+        }
+        return samples.ifEmpty { listOf(line.first()) }
+    }
+
+    private fun longitudeDelta(from: Double, to: Double): Double = (to - from + 180.0).mod(360.0) - 180.0
+
+    private fun distanceMeters(point: GeoPoint, route: List<Segment>): Double =
+        route.minOf { (a, b) -> segmentDistanceMeters(point, a, b) }
+
+    private fun segmentDistanceMeters(p: GeoPoint, a: GeoPoint, b: GeoPoint): Double {
+        val lonScale = METERS_PER_DEGREE * cos(Math.toRadians(p.latitude))
+        val ax = longitudeDelta(p.longitude, a.longitude) * lonScale
+        val ay = (a.latitude - p.latitude) * METERS_PER_DEGREE
+        val dx = longitudeDelta(a.longitude, b.longitude) * lonScale
+        val dy = (b.latitude - a.latitude) * METERS_PER_DEGREE
         val t = if (dx == 0.0 && dy == 0.0) 0.0 else (-(ax * dx + ay * dy) / (dx * dx + dy * dy)).coerceIn(0.0, 1.0)
         return hypot(ax + t * dx, ay + t * dy)
     }
@@ -54,4 +153,10 @@ object RouteEventMatcher {
     }
 
     private const val EARTH_RADIUS_M = 6_371_000.0
+    private const val METERS_PER_DEGREE = EARTH_RADIUS_M * PI / 180.0
+    private const val HOUR_MS = 3_600_000L
+    private const val SAME_ROAD_METERS = 30.0
+    private const val MIN_OVERLAP_METERS = 100.0
+    private const val SAMPLE_METERS = 10.0
+    private const val MAX_SAMPLES = 400
 }

@@ -1,5 +1,7 @@
 package com.cosmicgrub.roadguard.domain
 
+import com.cosmicgrub.roadguard.data.GeoPoint
+
 enum class RoadEventType {
     CRASH, CONSTRUCTION, ROAD_CLOSURE, LANE_CLOSURE, POLICE_REPORTED,
     FLOODING, SNOW, ICE, SEVERE_WEATHER, DISABLED_VEHICLE, DEBRIS,
@@ -16,7 +18,15 @@ data class RoadEvent(
     val source: String,
     val firstSeenEpochMs: Long,
     val lastVerifiedEpochMs: Long,
-    val expiresAtEpochMs: Long? = null
+    val expiresAtEpochMs: Long? = null,
+    /** Every reported location; [latitude]/[longitude] is only a representative one. */
+    val points: List<GeoPoint> = listOf(GeoPoint(latitude, longitude)),
+    /** Ordered road path, for events reported as a line. */
+    val path: List<GeoPoint> = emptyList(),
+    /** Outer rings, for events reported as an area. */
+    val areas: List<List<GeoPoint>> = emptyList(),
+    /** How far around [points] the event applies. */
+    val reachMeters: Double = 0.0
 )
 
 data class RoutePolicy(
@@ -37,5 +47,8 @@ data class RouteCandidate(
     val hasClosure: Boolean,
     val constructionDelaySeconds: Int,
     val trafficDelaySeconds: Int,
-    val weatherRisk: Double
+    val weatherRisk: Double,
+    /** False until road intelligence has actually been consulted; absence of data is not an all-clear. */
+    val closuresChecked: Boolean = false,
+    val weatherChecked: Boolean = false
 )

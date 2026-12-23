@@ -12,9 +12,17 @@ object RouteFirewall {
         })
         add(if (route.hasClosure && policy.avoidClosures)
             FirewallCheck("Closures", FirewallStatus.BLOCKED, "Active closure intersects route")
-        else FirewallCheck("Closures", FirewallStatus.VERIFIED, "No blocking closure in candidate"))
+        else unchecked("Closures", route.closuresChecked, policy.avoidClosures)
+            ?: FirewallCheck("Closures", FirewallStatus.VERIFIED, "No blocking closure in candidate"))
         add(if (policy.avoidSevereWeather && route.weatherRisk >= 0.7)
             FirewallCheck("Weather", FirewallStatus.WARNING, "Elevated weather exposure")
-        else FirewallCheck("Weather", FirewallStatus.VERIFIED, "Within configured risk threshold"))
+        else unchecked("Weather", route.weatherChecked, policy.avoidSevereWeather)
+            ?: FirewallCheck("Weather", FirewallStatus.VERIFIED, "Within configured risk threshold"))
+    }
+
+    private fun unchecked(label: String, checked: Boolean, avoid: Boolean): FirewallCheck? = when {
+        checked -> null
+        avoid -> FirewallCheck(label, FirewallStatus.WARNING, "$label could not be confirmed for this route")
+        else -> FirewallCheck(label, FirewallStatus.NOT_CHECKED, "Allowed by driver")
     }
 }
