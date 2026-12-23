@@ -8,7 +8,9 @@ data class DriverLocation(
     val accuracyMeters: Float,
     val bearingDegrees: Float? = null,
     val speedMetersPerSecond: Float? = null,
-    val timestampEpochMs: Long
+    val timestampEpochMs: Long,
+    /** When the fix was taken, on the clock of SystemClock.elapsedRealtime. */
+    val fixElapsedMs: Long = 0
 )
 
 interface LocationSource {

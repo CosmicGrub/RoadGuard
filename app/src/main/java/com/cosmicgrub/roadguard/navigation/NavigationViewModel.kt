@@ -18,9 +18,23 @@ class NavigationViewModel(private val controller: NavigationController) : ViewMo
     private var searchJob: Job? = null
     private var routeJob: Job? = null
 
-    fun setOrigin(origin: GeoPoint) {
+    private var originFixedAtMs = Long.MIN_VALUE
+    private var locationPausedAtMs: Long? = null
+    private var routeOnNextFix = false
+
+    /** [fixedAtMs] is when the position was measured, on the same clock as [locationPaused]. */
+    fun setOrigin(origin: GeoPoint, fixedAtMs: Long) {
+        originFixedAtMs = fixedAtMs
         mutableState.value = mutableState.value.copy(origin = origin)
+        if (routeOnNextFix && !originOutdated()) mutableState.value.destination?.let(::requestRoutes)
     }
+
+    /** Position updates stopped: the car may move on unseen, so routing then waits for a fix taken after [atMs]. */
+    fun locationPaused(atMs: Long) {
+        locationPausedAtMs = atMs
+    }
+
+    private fun originOutdated(): Boolean = locationPausedAtMs?.let { originFixedAtMs <= it } ?: false
 
     /** Applies the driver's Route Firewall; routes accepted under the previous policy are discarded. */
     fun policyChanged(policy: RoutePolicy) {
@@ -63,13 +77,18 @@ class NavigationViewModel(private val controller: NavigationController) : ViewMo
     private fun requestRoutes(place: PlaceSuggestion) {
         routeJob?.cancel()
         val origin = mutableState.value.origin
+        routeOnNextFix = origin != null && originOutdated()
         mutableState.value = mutableState.value.copy(
             routes = emptyList(),
             selectedRouteId = null,
             isRouting = origin != null,
-            error = if (origin == null) "Current location is required before routing" else null
+            error = when {
+                origin == null -> "Current location is required before routing"
+                routeOnNextFix -> "Waiting for your current location"
+                else -> null
+            }
         )
-        if (origin == null) return
+        if (origin == null || routeOnNextFix) return
         routeJob = viewModelScope.launch {
             try {
                 val routes = controller.route(origin, place.point)

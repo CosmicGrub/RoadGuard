@@ -53,7 +53,8 @@ class AndroidLocationSource(private val context: Context) : LocationSource, Loca
             location.accuracy,
             location.bearing.takeIf { location.hasBearing() },
             location.speed.takeIf { location.hasSpeed() },
-            location.time
+            location.time,
+            location.elapsedRealtimeNanos / 1_000_000
         ))
     }
 }

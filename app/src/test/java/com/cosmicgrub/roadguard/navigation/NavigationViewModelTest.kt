@@ -25,6 +25,7 @@ import org.junit.Test
 class NavigationViewModelTest {
     private val dispatcher = StandardTestDispatcher()
     private val policies = mutableListOf<RoutePolicy>()
+    private val origins = mutableListOf<GeoPoint>()
 
     @Before fun setUp() = Dispatchers.setMain(dispatcher)
     @After fun tearDown() = Dispatchers.resetMain()
@@ -42,13 +43,14 @@ class NavigationViewModelTest {
         routing = object : NavigationRouteProvider {
             override suspend fun routes(origin: GeoPoint, destination: GeoPoint, policy: RoutePolicy): List<RouteOption> {
                 policies += policy
+                origins += origin
                 delay((destination.latitude * 1_000).toLong())
                 return listOf(RouteOption(
                     RouteCandidate("${destination.latitude}", 1.0, 1.0, 0, false, 0, 0, 0.0), emptyList(), emptyList(), true
                 ))
             }
         }
-    )).apply { setOrigin(GeoPoint(0.0, 0.0)) }
+    )).apply { setOrigin(GeoPoint(0.0, 0.0), fixedAtMs = 1_000) }
 
     @Test fun latestDestinationWinsOverASlowerEarlierOne() = runTest(dispatcher) {
         val model = viewModel()
@@ -83,6 +85,27 @@ class NavigationViewModelTest {
         assertNull(model.state.value.error)
         advanceUntilIdle()
         assertEquals("Waco", model.state.value.suggestions.single().name)
+        assertNull(model.state.value.error)
+    }
+
+    @Test fun changedPolicyWaitsForAFixTakenAfterUpdatesWerePaused() = runTest(dispatcher) {
+        val model = viewModel()
+        model.chooseDestination(place(1.0))
+        advanceUntilIdle()
+        // The driver opens the switches, drives on, changes one and comes back.
+        model.locationPaused(atMs = 5_000)
+        model.policyChanged(RoutePolicy(tollsAllowed = true))
+        model.setOrigin(GeoPoint(0.0, 0.0), fixedAtMs = 1_000) // the last known position is replayed first
+        advanceUntilIdle()
+        assertEquals(listOf(GeoPoint(0.0, 0.0)), origins)
+        assertTrue(model.state.value.routes.isEmpty())
+        assertTrue(model.state.value.isRouting)
+
+        model.setOrigin(GeoPoint(5.0, 0.0), fixedAtMs = 60_000)
+        model.setOrigin(GeoPoint(5.1, 0.0), fixedAtMs = 61_000)
+        advanceUntilIdle()
+        assertEquals(listOf(GeoPoint(0.0, 0.0), GeoPoint(5.0, 0.0)), origins)
+        assertEquals("1.0", model.state.value.selectedRouteId)
         assertNull(model.state.value.error)
     }
 

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -78,9 +79,13 @@ private fun RoadGuardHome() {
         if (navigationMode) navViewModel?.policyChanged(policy)
     }
     val navState = navViewModel?.state?.collectAsState()?.value
-    val driverLocation = rememberDriverLocation(navigationMode && locationAccess != LocationAccess.NONE)
+    val locating = navigationMode && locationAccess != LocationAccess.NONE
+    val driverLocation = rememberDriverLocation(locating)
     LaunchedEffect(driverLocation, navViewModel) {
-        driverLocation?.point?.let { navViewModel?.setOrigin(it) }
+        driverLocation?.let { navViewModel?.setOrigin(it.point, it.fixElapsedMs) }
+    }
+    DisposableEffect(locating, navViewModel) {
+        onDispose { if (locating) navViewModel?.locationPaused(SystemClock.elapsedRealtime()) }
     }
 
     val locationRequest = rememberLauncherForActivityResult(
