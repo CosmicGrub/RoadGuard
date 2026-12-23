@@ -24,4 +24,23 @@ class NwsAlertParserTest {
         val json = """{"features":[{"geometry":{"type":"Point","coordinates":[-97,31]},"properties":{"status":"Actual","event":"Heat Advisory","severity":"Moderate","certainty":"Likely"}}]}"""
         assertTrue(NwsAlertParser.events(json, "NWS", 1000).isEmpty())
     }
+
+    @Test fun mapsVisibilityAndSurgeHazards() {
+        listOf("Dust Storm Warning", "Dense Fog Advisory", "Storm Surge Warning").forEach { name ->
+            val json = """{"features":[{"geometry":{"type":"Point","coordinates":[-97,31]},"properties":{"status":"Actual","event":"$name"}}]}"""
+            assertEquals(RoadEventType.SEVERE_WEATHER, NwsAlertParser.events(json, "NWS", 1000).single().type)
+        }
+    }
+
+    @Test fun zoneAlertIsPlacedWhereItWasQueried() {
+        val json = """{"features":[{"id":"z","geometry":null,"properties":{"status":"Actual","event":"Winter Storm Warning"}}]}"""
+        val e = NwsAlertParser.events(json, "NWS", 1000, GeoPoint(31.0, -97.0), 25_000.0).single()
+        assertEquals(listOf(GeoPoint(31.0, -97.0)), e.points)
+        assertEquals(25_000.0, e.reachMeters, 0.0)
+    }
+
+    @Test fun keepsPolygonCoverage() {
+        val json = """{"features":[{"geometry":{"type":"Polygon","coordinates":[[[-98,30],[-96,30],[-96,31],[-98,31],[-98,30]]]},"properties":{"status":"Actual","event":"Tornado Warning"}}]}"""
+        assertEquals(5, NwsAlertParser.events(json, "NWS", 1000).single().areas.single().size)
+    }
 }

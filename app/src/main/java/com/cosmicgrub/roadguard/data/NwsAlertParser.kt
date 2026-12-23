@@ -2,11 +2,21 @@ package com.cosmicgrub.roadguard.data
 
 import com.cosmicgrub.roadguard.domain.RoadEvent
 import com.cosmicgrub.roadguard.domain.RoadEventType
+import org.json.JSONArray
 import org.json.JSONObject
-import java.time.Instant
 
 object NwsAlertParser {
-    fun events(json: String, source: String, fetchedAtEpochMs: Long): List<RoadEvent> {
+    /**
+     * Zone-based alerts carry no geometry. They apply where they were queried, so they are placed
+     * at [queriedPoint] and reach [zoneReachMeters] around it.
+     */
+    fun events(
+        json: String,
+        source: String,
+        fetchedAtEpochMs: Long,
+        queriedPoint: GeoPoint? = null,
+        zoneReachMeters: Double = 0.0
+    ): List<RoadEvent> {
         val features = JSONObject(json).optJSONArray("features") ?: return emptyList()
         return buildList {
             for (i in 0 until features.length()) {
@@ -16,12 +26,13 @@ object NwsAlertParser {
                 if (status.equals("Test", true)) continue
                 val eventName = properties.optString("event")
                 val type = classify(eventName) ?: continue
-                val point = representativePoint(feature.optJSONObject("geometry")) ?: continue
-                val effective = instant(properties.optString("effective"))
-                    ?: instant(properties.optString("onset"))
+                val shape = shape(feature.optJSONObject("geometry"))
+                val point = shape.firstOrNull()?.firstOrNull() ?: queriedPoint ?: continue
+                val effective = feedInstant(properties.optString("effective"))
+                    ?: feedInstant(properties.optString("onset"))
                     ?: fetchedAtEpochMs
-                val expires = instant(properties.optString("expires"))
-                    ?: instant(properties.optString("ends"))
+                val expires = feedInstant(properties.optString("expires"))
+                    ?: feedInstant(properties.optString("ends"))
                 add(RoadEvent(
                     id = properties.optString("id", feature.optString("id", "nws-$i")),
                     type = type,
@@ -32,7 +43,9 @@ object NwsAlertParser {
                     source = source,
                     firstSeenEpochMs = effective,
                     lastVerifiedEpochMs = fetchedAtEpochMs,
-                    expiresAtEpochMs = expires
+                    expiresAtEpochMs = expires,
+                    areas = shape.filter { it.size >= 3 },
+                    reachMeters = if (shape.isEmpty()) zoneReachMeters else 0.0
                 ))
             }
         }
@@ -44,9 +57,12 @@ object NwsAlertParser {
         name.contains("snow", true) || name.contains("blizzard", true) || name.contains("winter", true) -> RoadEventType.SNOW
         name.contains("tornado", true) || name.contains("thunderstorm", true) ||
             name.contains("hurricane", true) || name.contains("tropical", true) ||
-            name.contains("wind", true) -> RoadEventType.SEVERE_WEATHER
+            name.contains("wind", true) || LOW_VISIBILITY_OR_SURGE.any { name.contains(it, true) } -> RoadEventType.SEVERE_WEATHER
         else -> null
     }
+
+    private val LOW_VISIBILITY_OR_SURGE =
+        listOf("dust", "dense fog", "dense smoke", "ashfall", "storm surge", "tsunami", "avalanche")
 
     private fun severity(value: String): Int = when (value.lowercase()) {
         "extreme" -> 5
@@ -64,26 +80,22 @@ object NwsAlertParser {
         else -> 0.5
     }
 
-    private fun representativePoint(geometry: JSONObject?): GeoPoint? {
-        geometry ?: return null
-        val coords = geometry.optJSONArray("coordinates") ?: return null
+    /** Outer rings of the alert area, or a single-point list for point geometry. */
+    private fun shape(geometry: JSONObject?): List<List<GeoPoint>> {
+        val coords = geometry?.optJSONArray("coordinates") ?: return emptyList()
         return when (geometry.optString("type")) {
-            "Point" -> if (coords.length() >= 2) GeoPoint(coords.optDouble(1), coords.optDouble(0)) else null
-            "Polygon" -> {
-                val ring = coords.optJSONArray(0) ?: return null
-                val points = (0 until ring.length()).mapNotNull { j ->
-                    ring.optJSONArray(j)?.takeIf { it.length() >= 2 }?.let { GeoPoint(it.optDouble(1), it.optDouble(0)) }
-                }
-                if (points.isEmpty()) null else GeoPoint(points.map { it.latitude }.average(), points.map { it.longitude }.average())
-            }
-            "MultiPolygon" -> {
-                val polygon = coords.optJSONArray(0) ?: return null
-                representativePoint(JSONObject().put("type", "Polygon").put("coordinates", polygon))
-            }
-            else -> null
-        }
+            "Point" -> listOf(listOfNotNull(position(coords)))
+            "Polygon" -> listOf(ring(coords))
+            "MultiPolygon" -> (0 until coords.length()).map { ring(coords.optJSONArray(it)) }
+            else -> emptyList()
+        }.filter { it.isNotEmpty() }
     }
 
-    private fun instant(value: String): Long? =
-        value.takeIf { it.isNotBlank() }?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+    private fun ring(polygon: JSONArray?): List<GeoPoint> {
+        val outer = polygon?.optJSONArray(0) ?: return emptyList()
+        return (0 until outer.length()).mapNotNull { position(outer.optJSONArray(it)) }
+    }
+
+    private fun position(value: JSONArray?): GeoPoint? =
+        value?.takeIf { it.length() >= 2 }?.let { GeoPoint(it.optDouble(1), it.optDouble(0)) }
 }
