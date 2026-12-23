@@ -20,9 +20,10 @@ class IntelligentNavigationRouteProviderTest {
             )
         }
         val events = object : BoundedRoadEventProvider {
-            override suspend fun events(bounds: GeoBounds) = listOf(
+            override val layers = setOf(RoadEventLayer.CLOSURES)
+            override suspend fun snapshot(routes: List<List<GeoPoint>>) = RoadEventSnapshot(listOf(
                 RoadEvent("c", RoadEventType.ROAD_CLOSURE,31.005,-97.0,5,1.0,"DOT",0,1000,null)
-            )
+            ), complete = true)
         }
         val route = IntelligentNavigationRouteProvider(base,listOf(events)){1000}
             .routes(GeoPoint(31.0,-97.0),GeoPoint(31.01,-97.0),policy).single()
@@ -37,10 +38,53 @@ class IntelligentNavigationRouteProviderTest {
                 listOf(RouteOption(candidate,listOf(origin,destination),emptyList(),true))
         }
         val failed = object : BoundedRoadEventProvider {
-            override suspend fun events(bounds: GeoBounds): List<RoadEvent> = error("feed unavailable")
+            override val layers = setOf(RoadEventLayer.CLOSURES)
+            override suspend fun snapshot(routes: List<List<GeoPoint>>): RoadEventSnapshot = error("feed unavailable")
         }
         val route = IntelligentNavigationRouteProvider(base,listOf(failed)){1000}
             .routes(GeoPoint(31.0,-97.0),GeoPoint(31.01,-97.0),policy).single()
         assertEquals(candidate, route.candidate)
+        assertEquals(FirewallStatus.WARNING, route.firewall.single { it.label == "Closures" }.status)
+    }
+
+    private val line = listOf(GeoPoint(31.0, -97.0), GeoPoint(31.01, -97.0))
+
+    private fun routing(count: Int) = object : NavigationRouteProvider {
+        override suspend fun routes(origin: GeoPoint, destination: GeoPoint, policy: RoutePolicy) = List(count) {
+            RouteOption(RouteCandidate("r$it", 1000.0, 60.0, 0, false, 0, 0, 0.0), line, emptyList(), true)
+        }
+    }
+
+    private class Feed(private val result: RoadEventSnapshot) : BoundedRoadEventProvider {
+        var calls = 0
+        override val layers = setOf(RoadEventLayer.CLOSURES)
+        override suspend fun snapshot(routes: List<List<GeoPoint>>) = result.also { calls++ }
+    }
+
+    private fun closure(verifiedAt: Long, expires: Long?) =
+        RoadEvent("c", RoadEventType.ROAD_CLOSURE, 31.005, -97.0, 5, 1.0, "DOT", 0, verifiedAt, expires)
+
+    @Test fun onlyACompleteLookupVerifiesClosures() = runBlocking {
+        fun status(complete: Boolean) = runBlocking {
+            IntelligentNavigationRouteProvider(routing(1), listOf(Feed(RoadEventSnapshot(emptyList(), complete)))) { 1000 }
+                .routes(line[0], line[1], policy).single().firewall.single { it.label == "Closures" }.status
+        }
+        assertEquals(FirewallStatus.VERIFIED, status(true))
+        assertEquals(FirewallStatus.WARNING, status(false))
+    }
+
+    @Test fun oneSnapshotServesEveryAlternative() = runBlocking {
+        val feed = Feed(RoadEventSnapshot(emptyList(), true))
+        val routes = IntelligentNavigationRouteProvider(routing(4), listOf(feed)) { 1000 }.routes(line[0], line[1], policy)
+        assertEquals(4, routes.size)
+        assertEquals(1, feed.calls)
+    }
+
+    @Test fun freshestDuplicateObservationWins() = runBlocking {
+        val stale = Feed(RoadEventSnapshot(listOf(closure(100, expires = 500)), true))
+        val current = Feed(RoadEventSnapshot(listOf(closure(900, expires = 5000)), true))
+        val route = IntelligentNavigationRouteProvider(routing(1), listOf(stale, current)) { 1000 }
+            .routes(line[0], line[1], policy).single()
+        assertTrue(route.candidate.hasClosure)
     }
 }
