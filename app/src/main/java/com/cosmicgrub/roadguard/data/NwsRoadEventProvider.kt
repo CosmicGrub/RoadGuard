@@ -15,6 +15,8 @@ class NwsRoadEventProvider(
     // The API asks every caller to identify itself.
     private val userAgent: String = "RoadGuard (github.com/CosmicGrub/RoadGuard)"
 ) : RouteEventSource {
+    override val weatherOnly = true
+
     override suspend fun report(routes: List<List<GeoPoint>>): RoadEventReport {
         val samples = samplePoints(routes)
         if (samples.points.isEmpty()) return RoadEventReport(emptyList())

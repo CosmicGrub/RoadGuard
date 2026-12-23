@@ -17,6 +17,9 @@ data class RoadEventReport(
 )
 
 interface RouteEventSource {
+    /** True for a source that only knows the weather. It is not asked, or sent the route, when the driver has weather off. */
+    val weatherOnly: Boolean get() = false
+
     /** Must leave a condition out of [RoadEventReport.checked] when any part of the lookup failed. */
     suspend fun report(routes: List<List<GeoPoint>>): RoadEventReport
 }
