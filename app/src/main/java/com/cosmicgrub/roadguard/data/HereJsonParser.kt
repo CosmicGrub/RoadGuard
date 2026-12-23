@@ -32,8 +32,10 @@ object HereJsonParser {
                 var distance = 0.0
                 var duration = 0.0
                 val notices = mutableListOf<String>()
+                var usable = !hasCriticalNotice(route)
                 for (j in 0 until sections.length()) {
                     val section = sections.getJSONObject(j)
+                    if (hasCriticalNotice(section)) usable = false
                     val summary = section.optJSONObject("summary")
                     distance += summary?.optDouble("length", 0.0) ?: 0.0
                     duration += summary?.optDouble("duration", 0.0) ?: 0.0
@@ -44,8 +46,16 @@ object HereJsonParser {
                         notices += noticeArray.getJSONObject(k).optString("code")
                     }
                 }
-                add(HereRouteSection(route.optString("id", "route-$i"), distance, duration, decoded, notices))
+                // HERE marks a route it could not build as asked, such as one through a closed road, as critical.
+                if (usable) add(HereRouteSection(route.optString("id", "route-$i"), distance, duration, decoded, notices))
             }
+        }
+    }
+
+    private fun hasCriticalNotice(owner: JSONObject): Boolean {
+        val notices = owner.optJSONArray("notices") ?: return false
+        return (0 until notices.length()).any {
+            notices.optJSONObject(it)?.optString("severity").equals("critical", ignoreCase = true)
         }
     }
 }

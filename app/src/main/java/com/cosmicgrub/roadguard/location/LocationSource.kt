@@ -8,7 +8,9 @@ data class DriverLocation(
     val accuracyMeters: Float,
     val bearingDegrees: Float? = null,
     val speedMetersPerSecond: Float? = null,
-    val timestampEpochMs: Long
+    val timestampEpochMs: Long,
+    /** Time since boot. Unlike the wall clock, it is the same for GPS and network fixes. */
+    val sinceBootMs: Long = timestampEpochMs
 )
 
 interface LocationSource {

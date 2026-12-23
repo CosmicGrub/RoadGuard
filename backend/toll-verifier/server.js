@@ -131,14 +131,26 @@ function createHandler({ apiKey, fetchImpl = fetch, vendorUrl, gatewaySecret, ma
   };
 }
 
+// A typo must stop the service at startup, not silently change a spending limit.
+function requestCap(value) {
+  if (value === undefined || value.trim() === '') return undefined;
+  const cap = Number(value);
+  if (!Number.isSafeInteger(cap) || cap < 1)
+    throw new Error('ROADGUARD_MAX_REQUESTS_PER_MINUTE must be a positive whole number');
+  return cap;
+}
+
 if (require.main === module) {
   const key = process.env.TOLLGURU_API_KEY;
   const vendorUrl = process.env.TOLLGURU_ENDPOINT ||
     'https://apis.tollguru.com/toll/v2/complete-polyline-from-mapping-service';
   const gatewaySecret = process.env.ROADGUARD_GATEWAY_SECRET;
   const port = Number(process.env.PORT || 8080);
-  const server = http.createServer(createHandler({ apiKey: key, vendorUrl, gatewaySecret }));
+  const server = http.createServer(createHandler({
+    apiKey: key, vendorUrl, gatewaySecret,
+    maxRequestsPerMinute: requestCap(process.env.ROADGUARD_MAX_REQUESTS_PER_MINUTE)
+  }));
   server.listen(port, '127.0.0.1', () => console.log('RoadGuard verifier listening on loopback', port));
 }
 
-module.exports = { encodePolyline, validGeometry, interpretVendorResponse, createHandler };
+module.exports = { encodePolyline, validGeometry, interpretVendorResponse, requestCap, createHandler };

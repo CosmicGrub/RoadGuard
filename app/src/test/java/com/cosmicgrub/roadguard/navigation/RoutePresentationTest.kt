@@ -18,4 +18,10 @@ class RoutePresentationTest {
         assertEquals(1, card.warnings)
         assertEquals(0, card.blocked)
     }
+
+    @Test fun warningsShowEvenWhenTollsAreUnverified() {
+        val candidate = RouteCandidate("r", 1.0, 1.0, 0, false, 120, 0, 1.0)
+        val card = RoutePresentation.card(RouteOption(candidate, emptyList(), RouteFirewall.inspect(candidate, RoutePolicy()), false))
+        assertEquals("Tolls not verified • 2 warning(s) • Closures not checked", card.summary)
+    }
 }

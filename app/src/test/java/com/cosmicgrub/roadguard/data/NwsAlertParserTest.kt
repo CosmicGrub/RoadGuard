@@ -1,5 +1,6 @@
 package com.cosmicgrub.roadguard.data
 
+import com.cosmicgrub.roadguard.domain.EventShape
 import com.cosmicgrub.roadguard.domain.RoadEventType
 import org.junit.Assert.*
 import org.junit.Test
@@ -18,6 +19,26 @@ class NwsAlertParserTest {
         fun type(name: String) = NwsAlertParser.events("""{"features":[{"geometry":{"type":"Point","coordinates":[-97,31]},"properties":{"status":"Actual","event":"$name","severity":"Moderate","certainty":"Likely"}}]}""","NWS",1000).single().type
         assertEquals(RoadEventType.SNOW, type("Winter Storm Warning"))
         assertEquals(RoadEventType.ICE, type("Freezing Rain Advisory"))
+    }
+
+    private fun named(event: String) =
+        NwsAlertParser.events("""{"features":[{"geometry":{"type":"Point","coordinates":[-97,31]},"properties":{"status":"Actual","event":"$event"}}]}""", "NWS", 1000)
+            .singleOrNull()?.type
+
+    @Test fun mapsOfficialEventNames() {
+        assertEquals(RoadEventType.SEVERE_WEATHER, named("Dust Storm Warning"))
+        assertEquals(RoadEventType.SEVERE_WEATHER, named("Dense Fog Advisory"))
+        assertEquals(RoadEventType.FLOODING, named("Storm Surge Warning"))
+        assertEquals(RoadEventType.ICE, named("Ice Storm Warning"))
+        assertNull(named("Rip Current Statement"))
+        assertNull(named("Hurricane Force Wind Warning"))
+    }
+
+    @Test fun zoneAlertWithoutGeometryAppliesWhereItWasAskedFor() {
+        val json = """{"features":[{"id":"z","geometry":null,"properties":{"id":"z","status":"Actual","event":"Winter Storm Warning"}}]}"""
+        val near = EventShape.Places(listOf(GeoPoint(31.0, -97.0)), 15_000.0)
+        assertEquals(near, NwsAlertParser.events(json, "NWS", 1000, near).single().shape)
+        assertTrue(NwsAlertParser.events(json, "NWS", 1000).isEmpty())
     }
 
     @Test fun ignoresNonDrivingWeather() {

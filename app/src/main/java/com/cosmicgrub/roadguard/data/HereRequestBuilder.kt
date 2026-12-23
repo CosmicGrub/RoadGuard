@@ -16,7 +16,7 @@ object HereRequestBuilder {
         return config.routingBaseUrl.trimEnd('/') + "/v8/routes" +
             "?transportMode=car&origin=" + origin.latitude + "," + origin.longitude +
             "&destination=" + destination.latitude + "," + destination.longitude +
-            "&alternatives=3&return=polyline,summary,notices" + avoid +
+            "&alternatives=3&return=polyline,summary" + avoid +
             "&apiKey=" + enc(requireNotNull(config.apiKey))
     }
 }

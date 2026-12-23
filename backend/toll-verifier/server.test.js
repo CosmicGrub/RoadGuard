@@ -10,7 +10,7 @@ function signed(body) {
  const signature=createHmac('sha256',secret).update(['POST','/v1/tolls/verify',subject,timestamp,nonce,body].join('\n')).digest('hex');
  return {'x-roadguard-subject':subject,'x-roadguard-timestamp':timestamp,'x-roadguard-nonce':nonce,'x-roadguard-signature':signature};
 }
-const { encodePolyline, validGeometry, interpretVendorResponse, createHandler } = require('./server');
+const { encodePolyline, validGeometry, interpretVendorResponse, requestCap, createHandler } = require('./server');
 
 test('Google polyline example', () => {
   assert.equal(encodePolyline([[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]]),
@@ -88,4 +88,25 @@ test('malformed and null JSON produce client errors', async () => {
       assert.equal(response.status, 400);
     }
   } finally { server.close(); }
+});
+
+test('backend-wide cap is configurable and refuses unusable values', async () => {
+  assert.equal(requestCap(undefined), undefined);
+  assert.equal(requestCap(''), undefined);
+  assert.equal(requestCap('600'), 600);
+  for (const value of ['0', '-1', '1.5', 'many', 'Infinity']) assert.throws(() => requestCap(value));
+
+  const attempt = async (maxRequestsPerMinute, count) => {
+    const handler = createHandler({ apiKey: 'secret', gatewaySecret: secret, vendorUrl: 'https://vendor.example/verify', maxRequestsPerMinute });
+    const server = http.createServer(handler);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      let status;
+      for (let i = 0; i < count; i++)
+        status = (await fetch(`http://127.0.0.1:${server.address().port}/v1/tolls/verify`, { method: 'POST', body: '{}' })).status;
+      return status;
+    } finally { server.close(); }
+  };
+  assert.equal(await attempt(undefined, 31), 429);
+  assert.equal(await attempt(requestCap('40'), 31), 401);
 });
