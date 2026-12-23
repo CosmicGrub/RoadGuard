@@ -53,6 +53,21 @@ class IntelligentNavigationRouteProviderTest {
         assertEquals(FirewallStatus.NOT_CHECKED, route.status("Weather"))
     }
 
+    @Test fun weatherServiceIsNotSentTheRouteWhenWeatherIsOff() = runTest {
+        var requests = 0
+        val http = object : SimpleHttpClient() {
+            override suspend fun get(url: String, headers: Map<String, String>): String {
+                requests++
+                return """{"features":[]}"""
+            }
+        }
+        val provider = IntelligentNavigationRouteProvider(base, listOf(NwsRoadEventProvider(http))) { 1000 }
+        provider.routes(from, to, policy.copy(avoidSevereWeather = false))
+        assertEquals(0, requests)
+        provider.routes(from, to, policy.copy(avoidSevereWeather = true))
+        assertTrue(requests > 0)
+    }
+
     @Test fun newestCopyOfADuplicateWins() = runTest {
         val old = closure(verified = 1)
         val reopened = closure(RoadEventType.CONSTRUCTION, verified = 2)

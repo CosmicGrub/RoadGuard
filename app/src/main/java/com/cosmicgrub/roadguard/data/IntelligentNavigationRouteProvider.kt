@@ -22,9 +22,10 @@ class IntelligentNavigationRouteProvider(
     override suspend fun routes(origin: GeoPoint, destination: GeoPoint, policy: RoutePolicy): List<RouteOption> {
         val options = routing.routes(origin, destination, policy)
         val geometries = options.map { it.geometry }.filter { it.size >= 2 }
-        if (geometries.isEmpty() || sources.isEmpty()) return options
+        val asked = sources.filter { policy.avoidSevereWeather || !it.weatherOnly }
+        if (geometries.isEmpty() || asked.isEmpty()) return options
 
-        val reports = coroutineScope { sources.map { async { ask(it, geometries) } }.awaitAll() }
+        val reports = coroutineScope { asked.map { async { ask(it, geometries) } }.awaitAll() }
         val events = reports.flatMap { it.events }
             .groupBy { it.source + ":" + it.id }.values
             .map { duplicates -> duplicates.maxBy { it.lastVerifiedEpochMs } }

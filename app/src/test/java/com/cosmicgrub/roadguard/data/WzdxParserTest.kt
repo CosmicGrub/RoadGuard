@@ -47,6 +47,14 @@ class WzdxParserTest {
         assertEquals(1, parse(feed(extra = ""","event_status":"active"""")).size)
     }
 
+    @Test fun listedClosureWithoutAnEndDateStaysActiveHoweverOldItsLastEdit() {
+        val listed = feed("all-lanes-closed", start = "2026-08-01T00:00:00Z")
+            .replace(""""end_date":"2026-10-05T12:00:00Z",""", "")
+            .replace("2026-10-04T17:00:00Z", "2026-08-01T00:00:00Z")
+        val now = Instant.parse("2026-10-04T18:00:00Z").toEpochMilli()
+        assertTrue(WzdxParser.events(listed, "DOT", now).single().isActiveAt(now))
+    }
+
     @Test fun acceptsMultiPoint() {
         val e = parse(feed(geometry = """{"type":"MultiPoint","coordinates":[[-97.0,31.0],[-97.02,31.02]]}""")).single()
         assertEquals(listOf(GeoPoint(31.0, -97.0), GeoPoint(31.02, -97.02)), e.shape.points)

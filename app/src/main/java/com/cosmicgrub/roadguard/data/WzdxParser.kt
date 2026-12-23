@@ -2,6 +2,7 @@ package com.cosmicgrub.roadguard.data
 
 import com.cosmicgrub.roadguard.domain.RoadEvent
 import com.cosmicgrub.roadguard.domain.RoadEventType
+import com.cosmicgrub.roadguard.domain.defaultLifetimeMs
 import org.json.JSONObject
 import java.time.OffsetDateTime
 
@@ -35,7 +36,9 @@ object WzdxParser {
                     firstSeenEpochMs = start,
                     lastVerifiedEpochMs = (instant(text(core, properties, "update_date")) ?: fetchedAtEpochMs)
                         .coerceAtMost(fetchedAtEpochMs),
-                    expiresAtEpochMs = instant(text(properties, core, "end_date")),
+                    // Without an end date it lasts as long as the feed lists it, however old its last edit is.
+                    expiresAtEpochMs = instant(text(properties, core, "end_date"))
+                        ?: (fetchedAtEpochMs + type.defaultLifetimeMs),
                     shape = shape
                 ))
             }
