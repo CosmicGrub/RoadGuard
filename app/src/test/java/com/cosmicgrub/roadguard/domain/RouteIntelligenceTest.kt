@@ -28,7 +28,8 @@ class RouteIntelligenceTest {
         val base = RouteCandidate("r",1000.0,60.0,0,false,0,0,0.0, closuresChecked = true)
         val untrusted = event("c", RoadEventType.ROAD_CLOSURE, confidence = 0.1)
         val nearby = event("n", RoadEventType.ROAD_CLOSURE).copy(points = listOf(GeoPoint(31.005, -96.999)))
-        listOf(untrusted, nearby).forEach { closure ->
+        val undated = event("u", RoadEventType.ROAD_CLOSURE).copy(timingUncertain = true)
+        listOf(untrusted, nearby, undated).forEach { closure ->
             val route = RouteIntelligence.apply(base, RouteIntelligence.summarize(geometry, listOf(closure), 1000))
             assertFalse(route.hasClosure)
             assertEquals(FirewallStatus.WARNING, RouteFirewall.inspect(route, RoutePolicy()).single { it.label == "Closures" }.status)

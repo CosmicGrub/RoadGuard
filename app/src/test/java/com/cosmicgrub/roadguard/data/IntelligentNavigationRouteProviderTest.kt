@@ -73,6 +73,18 @@ class IntelligentNavigationRouteProviderTest {
         assertEquals(FirewallStatus.WARNING, status(false))
     }
 
+    @Test fun aClosureStartingDuringTheDriveIsUnconfirmedNotClear() = runBlocking {
+        fun status(startsAt: Long) = runBlocking {
+            val closure = closure(verifiedAt = 1000, expires = null).copy(firstSeenEpochMs = startsAt)
+            IntelligentNavigationRouteProvider(routing(1), listOf(Feed(RoadEventSnapshot(listOf(closure), true)))) { 1000 }
+                .routes(line[0], line[1], policy).single().firewall.single { it.label == "Closures" }.status
+        }
+        // The drive takes 60 s.
+        assertEquals(FirewallStatus.BLOCKED, status(1000))
+        assertEquals(FirewallStatus.WARNING, status(31_000))
+        assertEquals(FirewallStatus.VERIFIED, status(62_000))
+    }
+
     @Test fun oneSnapshotServesEveryAlternative() = runBlocking {
         val feed = Feed(RoadEventSnapshot(emptyList(), true))
         val routes = IntelligentNavigationRouteProvider(routing(4), listOf(feed)) { 1000 }.routes(line[0], line[1], policy)

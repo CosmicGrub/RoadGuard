@@ -33,6 +33,23 @@ class RouteEventMatcherTest {
         assertNull(impact(base.copy(firstSeenEpochMs = 5000)))
     }
 
+    @Test fun eventsStartingBeforeArrivalCountAsUncertain() {
+        fun during(start: Long) = RouteEventMatcher.impacts(
+            route, listOf(base.copy(firstSeenEpochMs = start)), nowEpochMs = 1000, arrivalEpochMs = 5000
+        ).singleOrNull()
+        assertFalse(during(1000)!!.timingUncertain)
+        assertTrue(during(5000)!!.timingUncertain)
+        assertNull(during(5001))
+    }
+
+    @Test fun anUndatedClosureTurnsUncertainInsteadOfVanishing() {
+        val day = 86_400_000L
+        val closure = base.copy(type = RoadEventType.ROAD_CLOSURE)
+        assertFalse(impact(closure, now = 6 * day)!!.timingUncertain)
+        assertTrue(impact(closure, now = 8 * day)!!.timingUncertain)
+        assertNull(impact(closure.copy(expiresAtEpochMs = 7 * day), now = 8 * day))
+    }
+
     @Test fun eventsWithoutADeadlineGoStale() {
         val day = 86_400_000L
         assertNotNull(impact(base, now = 6 * day))

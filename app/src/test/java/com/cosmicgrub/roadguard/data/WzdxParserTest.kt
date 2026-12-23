@@ -50,9 +50,16 @@ class WzdxParserTest {
         assertEquals(RoadEventType.CONSTRUCTION, detour.single().type)
     }
 
-    @Test fun futureStatusesAreNotCurrent() {
-        assertTrue(parse(""""event_status":"planned"""").isEmpty())
-        assertTrue(parse("", """"event_status":"pending",""").isEmpty())
+    @Test fun plannedEventsKeepTheirStartSoTheyCountOnceItHasPassed() {
+        val e = parse(""""event_status":"planned","start_date":"2026-10-04T12:00:00Z","description":"Road closed"""").single()
+        assertEquals(java.time.Instant.parse("2026-10-04T12:00:00Z").toEpochMilli(), e.firstSeenEpochMs)
+        assertFalse(e.timingUncertain)
+    }
+
+    @Test fun plannedEventsWithoutAReadableStartAreUncertain() {
+        assertTrue(parse("", """"event_status":"pending",""").single().timingUncertain)
+        assertTrue(parse(""""event_status":"planned","start_date":"next week"""").single().timingUncertain)
+        assertFalse(parse(""""event_status":"active"""").single().timingUncertain)
     }
 
     @Test fun keepsEveryReportedCoordinate() {

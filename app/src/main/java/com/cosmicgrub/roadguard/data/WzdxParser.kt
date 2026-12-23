@@ -15,7 +15,9 @@ object WzdxParser {
                 val core = properties.optJSONObject("core_details") ?: properties
                 val status = core.optString("event_status", properties.optString("event_status"))
                 if (status.equals("completed", true) || status.equals("cancelled", true)) continue
-                if (status.equals("planned", true) || status.equals("pending", true)) continue
+                // Feeds are slow to flip the status, so a planned event counts by its dates, not by its status.
+                val planned = status.equals("planned", true) || status.equals("pending", true)
+                val start = date(properties, core, "start_date")
                 val geometry = feature.optJSONObject("geometry") ?: continue
                 val coordinates = coordinates(geometry)
                 val point = coordinates.getOrNull(coordinates.size / 2) ?: continue
@@ -29,11 +31,12 @@ object WzdxParser {
                     severity = severity(type),
                     confidence = 0.9,
                     source = source,
-                    firstSeenEpochMs = date(properties, core, "start_date") ?: fetchedAtEpochMs,
+                    firstSeenEpochMs = start ?: fetchedAtEpochMs,
                     lastVerifiedEpochMs = feedInstant(core.optString("update_date")) ?: fetchedAtEpochMs,
                     expiresAtEpochMs = date(properties, core, "end_date"),
                     points = coordinates,
-                    path = if (geometry.optString("type") == "LineString") coordinates else emptyList()
+                    path = if (geometry.optString("type") == "LineString") coordinates else emptyList(),
+                    timingUncertain = planned && start == null
                 ))
             }
         }

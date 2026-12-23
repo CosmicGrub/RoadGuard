@@ -7,34 +7,46 @@ data class RouteEventImpact(
     val event: RoadEvent,
     val distanceToRouteMeters: Double,
     /** The event lies along the route itself, not merely near it or on a crossing road. */
-    val onRoute: Boolean
+    val onRoute: Boolean,
+    /** It may not be in force when the driver gets there: not started yet, undated, or not confirmed lately. */
+    val timingUncertain: Boolean = false
 )
 
 private typealias Segment = Pair<GeoPoint, GeoPoint>
 
 object RouteEventMatcher {
+    /** Events in force at some point between [nowEpochMs] and [arrivalEpochMs]. */
     fun impacts(
         geometry: List<GeoPoint>,
         events: List<RoadEvent>,
         corridorMeters: Double = 250.0,
-        nowEpochMs: Long = System.currentTimeMillis()
+        nowEpochMs: Long = System.currentTimeMillis(),
+        arrivalEpochMs: Long = nowEpochMs
     ): List<RouteEventImpact> {
         if (geometry.isEmpty()) return emptyList()
         val route = if (geometry.size == 1) listOf(geometry[0] to geometry[0]) else geometry.zipWithNext()
         return events.asSequence()
-            .filter { it.firstSeenEpochMs <= nowEpochMs && !expired(it, nowEpochMs) }
+            .filter { it.firstSeenEpochMs <= arrivalEpochMs && !expired(it, nowEpochMs) }
             .mapNotNull { event ->
-                near(route, event, corridorMeters + event.reachMeters).takeIf { it.isNotEmpty() }?.let { impact(event, it) }
+                near(route, event, corridorMeters + event.reachMeters).takeIf { it.isNotEmpty() }?.let {
+                    impact(event, it).copy(
+                        timingUncertain = event.timingUncertain || event.firstSeenEpochMs > nowEpochMs || stale(event, nowEpochMs)
+                    )
+                }
             }
             .filter { it.distanceToRouteMeters <= corridorMeters }
             .sortedBy { it.distanceToRouteMeters }
             .toList()
     }
 
-    private fun expired(event: RoadEvent, nowEpochMs: Long): Boolean {
-        val deadline = event.expiresAtEpochMs
-            ?: (event.lastVerifiedEpochMs + (maxAgeMs(event.type) ?: return false))
-        return deadline <= nowEpochMs
+    /** A road closure nobody ended may still be shut, so it never expires by age alone; it only becomes uncertain. */
+    private fun expired(event: RoadEvent, nowEpochMs: Long): Boolean =
+        event.expiresAtEpochMs?.let { it <= nowEpochMs }
+            ?: (event.type != RoadEventType.ROAD_CLOSURE && stale(event, nowEpochMs))
+
+    private fun stale(event: RoadEvent, nowEpochMs: Long): Boolean {
+        if (event.expiresAtEpochMs != null) return false
+        return event.lastVerifiedEpochMs + (maxAgeMs(event.type) ?: return false) <= nowEpochMs
     }
 
     /** How long an event without an explicit deadline is trusted after it was last verified. */

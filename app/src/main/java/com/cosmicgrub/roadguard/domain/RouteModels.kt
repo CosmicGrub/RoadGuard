@@ -26,7 +26,9 @@ data class RoadEvent(
     /** Outer rings, for events reported as an area. */
     val areas: List<List<GeoPoint>> = emptyList(),
     /** How far around [points] the event applies. */
-    val reachMeters: Double = 0.0
+    val reachMeters: Double = 0.0,
+    /** The source does not say when the event is in force. */
+    val timingUncertain: Boolean = false
 )
 
 data class RoutePolicy(

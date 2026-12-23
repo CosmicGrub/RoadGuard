@@ -7,15 +7,20 @@ data class RouteIntelligenceSummary(
     val constructionCount: Int,
     val severeWeatherCount: Int,
     val weatherRisk: Double,
-    /** Closure reports near the route that are too uncertain, or too imprecisely located, to block it. */
+    /** Closure reports near the route that are too uncertain, in place or in time, to block it. */
     val unconfirmedClosureCount: Int = 0
 )
 
 object RouteIntelligence {
-    fun summarize(geometry: List<GeoPoint>, events: List<RoadEvent>, nowEpochMs: Long): RouteIntelligenceSummary {
-        val impacts = RouteEventMatcher.impacts(geometry, events, nowEpochMs = nowEpochMs)
+    fun summarize(
+        geometry: List<GeoPoint>,
+        events: List<RoadEvent>,
+        nowEpochMs: Long,
+        arrivalEpochMs: Long = nowEpochMs
+    ): RouteIntelligenceSummary {
+        val impacts = RouteEventMatcher.impacts(geometry, events, nowEpochMs = nowEpochMs, arrivalEpochMs = arrivalEpochMs)
         val (closures, unconfirmed) = impacts.filter { it.event.type == RoadEventType.ROAD_CLOSURE }
-            .partition { it.onRoute && it.event.confidence >= MIN_CLOSURE_CONFIDENCE }
+            .partition { it.onRoute && !it.timingUncertain && it.event.confidence >= MIN_CLOSURE_CONFIDENCE }
         val construction = impacts.count { it.event.type == RoadEventType.CONSTRUCTION || it.event.type == RoadEventType.LANE_CLOSURE }
         val weather = impacts.filter { it.event.type in WEATHER_TYPES }
         val risk = weather.maxOfOrNull {

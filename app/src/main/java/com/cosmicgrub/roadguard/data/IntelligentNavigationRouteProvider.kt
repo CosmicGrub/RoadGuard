@@ -39,7 +39,8 @@ class IntelligentNavigationRouteProvider(
         return withContext(Dispatchers.Default) {
             options.map { option ->
                 if (option.geometry.isEmpty()) return@map option
-                val summary = RouteIntelligence.summarize(option.geometry, events, now)
+                val tripSeconds = option.candidate.durationSeconds + option.candidate.trafficDelaySeconds
+                val summary = RouteIntelligence.summarize(option.geometry, events, now, now + (tripSeconds * 1000).toLong())
                 val candidate = RouteIntelligence.apply(
                     option.candidate.copy(closuresChecked = closuresChecked, weatherChecked = weatherChecked),
                     summary
