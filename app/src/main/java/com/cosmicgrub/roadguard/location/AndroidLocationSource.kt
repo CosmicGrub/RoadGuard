@@ -7,27 +7,33 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.cosmicgrub.roadguard.data.GeoPoint
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 
 class AndroidLocationSource(private val context: Context) : LocationSource, LocationListener {
     private val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-    private val updates = MutableSharedFlow<DriverLocation>(replay = 1, extraBufferCapacity = 8)
+    private val updates = MutableSharedFlow<DriverLocation>(replay = 1, extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val filter = FixFilter()
     override val locations: Flow<DriverLocation> = updates
 
     override suspend fun start() {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!fine && !coarse) return
-        val provider = when {
-            fine && manager.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-            manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-            else -> return
-        }
-        manager.getLastKnownLocation(provider)?.let(::publish)
-        manager.requestLocationUpdates(provider, 1_000L, 3f, this, context.mainLooper)
+        // GPS can stay enabled without ever producing a fix, so network positioning runs alongside it.
+        val providers = listOfNotNull(
+            LocationManager.GPS_PROVIDER.takeIf { fine },
+            LocationManager.NETWORK_PROVIDER
+        ).filter { it in manager.allProviders }
+        providers.mapNotNull { manager.getLastKnownLocation(it) }
+            .filter { FixFilter.isFresh((SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos) / 1_000_000) }
+            .maxByOrNull { it.elapsedRealtimeNanos }
+            ?.let(::publish)
+        providers.forEach { manager.requestLocationUpdates(it, 1_000L, 3f, this, context.mainLooper) }
     }
 
     override suspend fun stop() = manager.removeUpdates(this)
@@ -38,6 +44,8 @@ class AndroidLocationSource(private val context: Context) : LocationSource, Loca
     override fun onProviderDisabled(provider: String) = Unit
 
     private fun publish(location: Location) {
+        val fromGps = location.provider == LocationManager.GPS_PROVIDER
+        if (!filter.accept(fromGps, location.elapsedRealtimeNanos / 1_000_000)) return
         updates.tryEmit(DriverLocation(
             GeoPoint(location.latitude, location.longitude),
             location.accuracy,
