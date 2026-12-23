@@ -2,8 +2,8 @@ package com.cosmicgrub.roadguard.data
 
 import com.cosmicgrub.roadguard.domain.RoadEvent
 import com.cosmicgrub.roadguard.domain.RoadEventType
+import org.json.JSONArray
 import org.json.JSONObject
-import java.time.Instant
 
 object WzdxParser {
     fun events(json: String, source: String, fetchedAtEpochMs: Long): List<RoadEvent> {
@@ -15,12 +15,12 @@ object WzdxParser {
                 val core = properties.optJSONObject("core_details") ?: properties
                 val status = core.optString("event_status", properties.optString("event_status"))
                 if (status.equals("completed", true) || status.equals("cancelled", true)) continue
+                if (status.equals("planned", true) || status.equals("pending", true)) continue
                 val geometry = feature.optJSONObject("geometry") ?: continue
-                val point = representativePoint(geometry) ?: continue
+                val coordinates = coordinates(geometry)
+                val point = coordinates.getOrNull(coordinates.size / 2) ?: continue
                 val id = feature.optString("id", core.optString("id", "wzdx-$i"))
                 val type = classify(properties, core)
-                val start = instant(core.optString("start_date")) ?: fetchedAtEpochMs
-                val end = instant(core.optString("end_date"))
                 add(RoadEvent(
                     id = id,
                     type = type,
@@ -29,22 +29,30 @@ object WzdxParser {
                     severity = severity(type),
                     confidence = 0.9,
                     source = source,
-                    firstSeenEpochMs = start,
-                    lastVerifiedEpochMs = fetchedAtEpochMs,
-                    expiresAtEpochMs = end
+                    firstSeenEpochMs = date(properties, core, "start_date") ?: fetchedAtEpochMs,
+                    lastVerifiedEpochMs = feedInstant(core.optString("update_date")) ?: fetchedAtEpochMs,
+                    expiresAtEpochMs = date(properties, core, "end_date"),
+                    points = coordinates,
+                    path = if (geometry.optString("type") == "LineString") coordinates else emptyList()
                 ))
             }
         }
     }
 
+    /** WZDx 4.x puts dates next to core_details; earlier feeds put them inside it. */
+    private fun date(properties: JSONObject, core: JSONObject, name: String): Long? =
+        feedInstant(properties.optString(name)) ?: feedInstant(core.optString(name))
+
     private fun classify(properties: JSONObject, core: JSONObject): RoadEventType {
-        val eventType = properties.optString("road_event_type")
-        val laneClosures = core.optJSONArray("vehicle_impact")?.length() ?: 0
-        val description = core.optString("description")
+        // A detour feature describes the open road traffic is sent onto, so it is not a closure.
+        val eventType = core.optString("event_type", properties.optString("road_event_type"))
+        if (eventType.equals("detour", true)) return RoadEventType.CONSTRUCTION
+        val impact = properties.optString("vehicle_impact").lowercase()
         return when {
-            eventType.contains("detour", true) -> RoadEventType.ROAD_CLOSURE
-            description.contains("closed", true) -> RoadEventType.ROAD_CLOSURE
-            laneClosures > 0 -> RoadEventType.LANE_CLOSURE
+            impact == "all-lanes-closed" -> RoadEventType.ROAD_CLOSURE
+            impact.startsWith("some-lanes-closed") || impact == "alternating-one-way" -> RoadEventType.LANE_CLOSURE
+            impact.isNotEmpty() && impact != "unknown" -> RoadEventType.CONSTRUCTION
+            core.optString("description").contains("closed", true) -> RoadEventType.ROAD_CLOSURE
             else -> RoadEventType.CONSTRUCTION
         }
     }
@@ -55,18 +63,17 @@ object WzdxParser {
         else -> 3
     }
 
-    private fun representativePoint(geometry: JSONObject): GeoPoint? {
-        val coords = geometry.optJSONArray("coordinates") ?: return null
+    private fun coordinates(geometry: JSONObject): List<GeoPoint> {
+        val coords = geometry.optJSONArray("coordinates") ?: return emptyList()
         return when (geometry.optString("type")) {
-            "Point" -> if (coords.length() >= 2) GeoPoint(coords.optDouble(1), coords.optDouble(0)) else null
-            "LineString" -> {
-                val p = coords.optJSONArray(coords.length() / 2) ?: return null
-                if (p.length() >= 2) GeoPoint(p.optDouble(1), p.optDouble(0)) else null
-            }
-            else -> null
+            "Point" -> listOfNotNull(position(coords))
+            "LineString", "MultiPoint" -> (0 until coords.length()).mapNotNull { position(coords.optJSONArray(it)) }
+            else -> emptyList()
         }
     }
 
-    private fun instant(value: String): Long? =
-        value.takeIf { it.isNotBlank() }?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+    private fun position(value: JSONArray?): GeoPoint? {
+        if (value == null || value.length() < 2) return null
+        return GeoPoint(value.optDouble(1), value.optDouble(0)).takeIf { it.latitude.isFinite() && it.longitude.isFinite() }
+    }
 }
