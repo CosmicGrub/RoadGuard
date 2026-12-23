@@ -3,6 +3,7 @@
 const http = require('node:http');
 const { createHmac, randomBytes, timingSafeEqual } = require('node:crypto');
 const { createOidcValidator } = require('./oidc');
+const { createClientValidator } = require('./clients');
 
 const MAX_BYTES = 100_000;
 
@@ -84,21 +85,28 @@ function createGatewayHandler({
   };
 }
 
+/** How phones sign in: keys the gateway issues itself, or an outside provider. Null leaves the bootstrap token. */
+function authenticatorFromEnv(env) {
+  const { ROADGUARD_CLIENTS_FILE: file, ROADGUARD_OIDC_ISSUER: issuer, ROADGUARD_OIDC_AUDIENCE: audience } = env;
+  if (Boolean(issuer) !== Boolean(audience)) {
+    throw new Error('Incomplete OIDC configuration: issuer and audience must both be set');
+  }
+  if (file && (issuer || env.ROADGUARD_CLIENT_TOKEN)) {
+    throw new Error('ROADGUARD_CLIENTS_FILE cannot be combined with OIDC or ROADGUARD_CLIENT_TOKEN');
+  }
+  if (file) return createClientValidator(file);
+  return issuer ? createOidcValidator({ issuer, audience }) : null;
+}
+
 if (require.main === module) {
   const port=Number(process.env.GATEWAY_PORT||8443);
   const verifierUrl=process.env.ROADGUARD_VERIFIER_URL||'http://127.0.0.1:8080/v1/tolls/verify';
-  const oidcIssuer=process.env.ROADGUARD_OIDC_ISSUER;
-  const oidcAudience=process.env.ROADGUARD_OIDC_AUDIENCE;
-  if (Boolean(oidcIssuer)!==Boolean(oidcAudience)) {
-    throw new Error('Incomplete OIDC configuration: issuer and audience must both be set');
-  }
   http.createServer(createGatewayHandler({
     clientToken:process.env.ROADGUARD_CLIENT_TOKEN,
     gatewaySecret:process.env.ROADGUARD_GATEWAY_SECRET,
     verifierUrl,
-    authenticate: oidcIssuer && oidcAudience
-      ? createOidcValidator({issuer:oidcIssuer,audience:oidcAudience}) : null
+    authenticate: authenticatorFromEnv(process.env)
   })).listen(port,'127.0.0.1',()=>console.log('RoadGuard gateway listening on loopback',port));
 }
 
-module.exports={constantTimeTokenMatch,createGatewayHandler};
+module.exports={authenticatorFromEnv,constantTimeTokenMatch,createGatewayHandler};

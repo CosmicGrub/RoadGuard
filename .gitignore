@@ -8,3 +8,6 @@
 .externalNativeBuild
 .cxx
 app/build
+
+# Phones allowed to use the toll gateway
+backend/toll-gateway/clients.json*
