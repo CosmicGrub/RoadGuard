@@ -3,6 +3,8 @@ package com.cosmicgrub.roadguard.navigation
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.cosmicgrub.roadguard.data.GeoPoint
+import com.cosmicgrub.roadguard.domain.RoutePolicy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,51 +16,74 @@ class NavigationViewModel(private val controller: NavigationController) : ViewMo
     private val mutableState = MutableStateFlow(NavigationUiState())
     val state: StateFlow<NavigationUiState> = mutableState.asStateFlow()
     private var searchJob: Job? = null
+    private var routeJob: Job? = null
 
     fun setOrigin(origin: GeoPoint) {
         mutableState.value = mutableState.value.copy(origin = origin)
     }
 
+    /** Applies the driver's Route Firewall; routes accepted under the previous policy are discarded. */
+    fun policyChanged(policy: RoutePolicy) {
+        if (policy == controller.policy) return
+        controller.policy = policy
+        mutableState.value.destination?.let(::requestRoutes)
+    }
+
     fun queryChanged(query: String) {
-        mutableState.value = mutableState.value.copy(destinationQuery = query, error = null)
         searchJob?.cancel()
-        if (query.trim().length < 2) {
-            mutableState.value = mutableState.value.copy(suggestions = emptyList(), isSearching = false)
-            return
-        }
+        mutableState.value = mutableState.value.copy(
+            destinationQuery = query, suggestions = emptyList(), isSearching = false, error = null
+        )
+        if (query.trim().length < 2) return
         searchJob = viewModelScope.launch {
             delay(250)
             mutableState.value = mutableState.value.copy(isSearching = true)
-            runCatching { controller.search(query, mutableState.value.origin) }
-                .onSuccess { mutableState.value = mutableState.value.copy(suggestions = it, isSearching = false) }
-                .onFailure { mutableState.value = mutableState.value.copy(isSearching = false, error = "Destination search failed") }
+            try {
+                val suggestions = controller.search(query, mutableState.value.origin)
+                mutableState.value = mutableState.value.copy(suggestions = suggestions, isSearching = false)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                mutableState.value = mutableState.value.copy(isSearching = false, error = "Destination search failed")
+            }
         }
     }
 
     fun chooseDestination(place: PlaceSuggestion) {
+        searchJob?.cancel()
         mutableState.value = mutableState.value.copy(
             destination = place,
             destinationQuery = place.name,
             suggestions = emptyList(),
-            error = null
+            isSearching = false
         )
-        val origin = mutableState.value.origin ?: run {
-            mutableState.value = mutableState.value.copy(error = "Current location is required before routing")
-            return
-        }
-        viewModelScope.launch {
-            mutableState.value = mutableState.value.copy(isRouting = true)
-            runCatching { controller.route(origin, place.point) }
-                .onSuccess { routes ->
-                    val selected = RouteSelection.select(routes, null)
-                    mutableState.value = mutableState.value.copy(
-                        routes = routes,
-                        selectedRouteId = selected?.candidate?.id,
-                        isRouting = false,
-                        error = if (routes.isEmpty()) "No verified route satisfies your Route Firewall" else null
-                    )
-                }
-                .onFailure { mutableState.value = mutableState.value.copy(isRouting = false, error = "Route request failed") }
+        requestRoutes(place)
+    }
+
+    private fun requestRoutes(place: PlaceSuggestion) {
+        routeJob?.cancel()
+        val origin = mutableState.value.origin
+        mutableState.value = mutableState.value.copy(
+            routes = emptyList(),
+            selectedRouteId = null,
+            isRouting = origin != null,
+            error = if (origin == null) "Current location is required before routing" else null
+        )
+        if (origin == null) return
+        routeJob = viewModelScope.launch {
+            try {
+                val routes = controller.route(origin, place.point)
+                mutableState.value = mutableState.value.copy(
+                    routes = routes,
+                    selectedRouteId = RouteSelection.select(routes, null, controller.policy)?.candidate?.id,
+                    isRouting = false,
+                    error = if (routes.isEmpty()) "No verified route satisfies your Route Firewall" else null
+                )
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                mutableState.value = mutableState.value.copy(isRouting = false, error = "Route request failed")
+            }
         }
     }
 

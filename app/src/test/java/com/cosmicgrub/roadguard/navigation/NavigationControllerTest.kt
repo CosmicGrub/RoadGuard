@@ -25,4 +25,14 @@ class NavigationControllerTest {
         }
         assertEquals(0, NavigationController(places, routing).route(point, point).size)
     }
+
+    @Test fun ranksRoutesByPolicyScore() = runBlocking {
+        fun option(id: String, seconds: Double, weather: Double) =
+            RouteOption(RouteCandidate(id, 1.0, seconds, 0, false, 0, 0, weather), listOf(point), emptyList(), true)
+        val routing = object : NavigationRouteProvider {
+            override suspend fun routes(origin: GeoPoint, destination: GeoPoint, policy: RoutePolicy) =
+                listOf(option("risky", 400.0, 1.0), option("clean", 600.0, 0.0))
+        }
+        assertEquals(listOf("clean", "risky"), NavigationController(places, routing).route(point, point).map { it.candidate.id })
+    }
 }

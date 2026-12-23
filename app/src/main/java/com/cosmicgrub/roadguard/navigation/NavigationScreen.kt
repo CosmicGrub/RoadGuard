@@ -56,8 +56,8 @@ fun NavigationScreen(
                     ListItem(
                         headlineContent = { Text("${card.durationMinutes} min • ${"%.1f".format(card.distanceMiles)} mi") },
                         supportingContent = {
-                            Text(if (card.verifiedZeroToll) "✓ $0 tolls verified • ${card.warnings} warning(s)"
-                            else "Toll verification incomplete")
+                            Text((if (card.verifiedZeroToll) "✓ $0 tolls verified" else "Toll verification incomplete") +
+                                if (card.warningLabels.isEmpty()) "" else " • Check: ${card.warningLabels.joinToString()}")
                         },
                         trailingContent = { if (selected) Text("SELECTED") },
                         modifier = Modifier.clickable { onRouteSelected(card.id) }
